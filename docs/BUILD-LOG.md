@@ -4904,3 +4904,27 @@ answers in a provider's shape: capture once from the real service, redact, keep 
 
 Not counted under CLAUDE.md rule 10 (numbers written as fact and falsified): the v2 shape was written as ASSUMED, and so was my "v3 serves
 newer keys" in the plan. Kyle may rule otherwise. Next: Kyle fixes `https://` in `.env` and re-runs A15.
+
+### Addendum 2026-12-02 — Kyle's decision: `ApiRefused` pages at once. Post-Part-A batch, NOT BUILT
+
+**Decision (Kyle, 2026-12-02):** `ApiRefused` (a 400 from `b2_authorize_account`, added 2026-12-01) becomes an alert class like
+`AuthRefused`: **exit 76, and `/fail` POSTed once per occurrence** by `backup-loop.sh`. **Why:** a refused API version never recovers by
+retrying; it needs a code change, so waiting up to 36 hours for the missing daily ping to page is waiting for nothing.
+
+**Today (as built in `a2aad83`):** `exit_code_for_class` gives it the default, 1 (the 6-hour cap, no page). The comment at
+`classify_authorize` in `infra/backup/lib.sh` and the retry table in `docs/BACKUP.md` say so; both change when this is built.
+
+**Build with the post-Part-A batch** (the tamper fix and `CapExceeded`, addendum 2026-11-27), not before:
+
+1. `lib.sh`: add `ApiRefused` to the exit-76 list in `exit_code_for_class`, and to the alert list in its comments; `backup-loop.sh`'s
+   DECISION comment that names the alert classes; `docs/BACKUP.md` (the "alert classes page at once" list and the retry table).
+2. **Tests, as for the rest of the batch:** `selftest.sh` moves `ApiRefused` from the long-cap list to the "pages at once (76)" list; the
+   smoke's `expect_copy` case for `cgi-bin/badreq` expects exit 76, and a scheduler-loop case like the `toobroad.json` one shows `/fail`
+   reached exactly once for a 400.
+3. **Mutation:** `infra/backup/mutations.sh` gains "ApiRefused is not an alert class" (drop it from the 76 list); it must be caught.
+
+**Interaction with `CapExceeded`:** none expected. A cap refusal is a 403 (ASSUMED, addendum 2026-11-27) and `ApiRefused` is a 400 only, so
+the two are decided by different status codes; the batch's tests keep a 400 with a cap-like body as `ApiRefused`, so the order of the
+checks cannot silently change a class.
+
+Not a condition for closing IDEA-029 (Kyle named it part of the batch, not a closing item).

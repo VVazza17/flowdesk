@@ -350,6 +350,9 @@ A stale backup does **not** degrade `/health/ready`; it shows on `/health/data` 
 | `NoRecipient`, `ConfigInvalid`, `BadDatabaseName` | 78 | **not before the next slot** | no |
 | Everything else (`DumpFailed`, `UploadFailed`, `S3Failed`, `SizeMismatch`, `ApiRefused`: `b2_authorize_account` answered 400, ...) | 1 | up to **6 hours** | no |
 
+**Decided, not built (Kyle, 2026-12-02):** `ApiRefused` moves to the paging row (exit 76, `/fail` once per occurrence), because a
+refused API version never recovers by retrying. Built with the post-Part-A batch (`docs/BUILD-LOG.md`, addendum 2026-12-02).
+
 "Not before the next slot" is held in the scheduler's memory only, so `docker compose -p flowdesk restart backup`
 retries at once. That is also how a changed `.env` or `recipients.txt` is picked up. A plan change, recorded: the plan
 put `AuthRefused`, `CapabilityTooBroad` and `NotLocked` under configuration (78). As built they page and retry slowly
