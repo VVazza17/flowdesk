@@ -4850,3 +4850,57 @@ out) and A11 (caps, above) are done. **A3 was done twice:** the first master key
 was regenerated (which revokes the first) before any use, and the new one lives only in Bitwarden. Steps A4 onwards ran in **Windows PowerShell,
 not Git Bash**: A7's JSON needs `--%` and backslash-escaped quotes there (PowerShell 5.1 strips embedded double quotes). `docs/BACKUP.md` still
 gives the Git Bash forms; correct it when the drill is written up.
+
+### 2026-12-01 — A15 failed at step 1: B2 refuses `b2_authorize_account` v2 (and v3) for this key. Fixed: v4, a fixture from the real service, a named 400, https:// required
+
+**What happened.** Drill step A15 (`verify-destination.sh`, write key) printed `FAIL the key: S3Failed`. Step 1 is `check_key`
+(`infra/backup/lib.sh`): one GET to `b2_authorize_account`, the code passed to `classify_http`, which gives `S3Failed` to any code outside
+2xx, 000, 429, 5xx, 401, 403 and 404.
+
+**MEASURED 2026-12-01** (in the backup container, one request per version, values never printed):
+
+| Version | Answer |
+|---|---|
+| v2 (what the code called) | 400 `bad_request`, "This request is not currently supported on API version number 2" |
+| v3 (the version in the approved fix) | 400 `bad_request`, "... version number 3" |
+| v4 | 200; `apiInfo.storageApi.allowed.{buckets:[{id,name}], capabilities[], namePrefix:null}`; one bucket, equal to `B2_BUCKET`; exactly the five write capabilities |
+
+Why B2 serves this key on v4 only is not known (an ASSUMED reading was "newer keys need v3"; v3 refused too). The capability ORDER differed
+between calls; the judge reads them as a set.
+
+**Also MEASURED: `B2_ENDPOINT` in `.env` had no scheme** (`s3.<region>.backblazeb2.com`). `s3_region` stripped any scheme and accepted it,
+so the preflight passed; curl sends a schemeless URL over plain http. Kyle is fixing `.env`.
+
+**Approved (Kyle, 2026-12-01) and built.** Kyle approved v3; the measurement showed v3 refused, and Kyle chose v4 when asked.
+1. `check_key` calls `b2api/v4` (`B2_AUTHORIZE_DEFAULT`). `judge_capabilities` reads v4's shape: exactly one bucket, equal to `B2_BUCKET`,
+   passes; the list null, missing, empty (DECISION: read as unrestricted; ASSUMED meaning) or longer than one, even with ours in it, is
+   `CapabilityTooBroad` (pages); one other bucket is `ConfigInvalid`; any shape not known (the old v2 shape, a list where an object belongs,
+   a nameless entry, no capabilities, an error body) is `CapabilityUnknown` (fails closed).
+2. A 400 from authorize is `ApiRefused` (`classify_authorize`), never `S3Failed`. Exit 1, the long cap; it does not page at once (the
+   missing daily ping pages within 36 hours). `run-copy.sh` names it.
+3. `s3_region` requires `https://s3.<region>.backblazeb2.com` unless `B2_REGION` is set (the stand-in). `run-copy.sh` and
+   `verify-destination.sh` already refused through it; `fetch-b2.sh` now has the same preflight. All give `ConfigInvalid` or a FAIL line.
+4. **The fixture:** `infra/backup/fixtures/b2-authorize-v4-write.json`, the real v4 answer with `accountId`, `authorizationToken`, the bucket
+   id and name replaced by placeholders, everything else as B2 sent it, and a `_fixture` note saying where and when. The redaction ran in the
+   container and refused to print if any original value survived. `selftest.sh` and the smoke's stand-in build every case from it by one jq
+   filter; the hand-made v2 answers are gone (the v2 shape stays as an "unknown shape" case).
+
+**After the fix, against the real service (MEASURED 2026-12-01, classes only):** `check_key` gives `ok` on v4 (restricted to `B2_BUCKET`,
+the five write capabilities), and `ApiRefused` when pointed at v2 or v3.
+
+**Tests.** `selftest.sh` 153 assertions. Rule 9: two-bucket answers with ours first and ours second (a lookup that stopped at the first or
+the last match would pass), ours listed twice, and one other bucket. `check_key` end to end with curl replaced by a function (asks v4;
+200 / 400 / 401). Smoke (`smoke-m2-slice2.sh`, CI `backup-offbox`): new cases for two buckets, the v2 shape, a 400 (`ApiRefused`, in the copy
+and the probe), and an endpoint without `https://` (copy and probe).
+**Mutation:** new `bash infra/mutation-check.sh b2-shell` (`infra/backup/mutations.sh`): lib.sh mutated in a copy, the self-test run against
+it in the backup image. **17/17 caught** (`docs/evidence/2026-12-01-b2-shell-mutation-check.txt`). This closes part of the recorded limit
+"the shell scripts are not mutation-checked" (`docs/BACKUP.md`).
+
+**Lesson.** The stand-in passed because it was built from the same assumption as the code: the smoke's `b2_authorize_account` answers were
+hand-written in the v2 shape the parser expected, so the two agreed with each other and neither was checked against Backblaze. The
+assumption was labelled ASSUMED in the code and the docs, and that did not stop it reaching the drill. **A fixture from the real service is
+what catches that:** the stub must be built from a captured answer, not from the parser's idea of one. Apply it to every stand-in that
+answers in a provider's shape: capture once from the real service, redact, keep the capture note in the file.
+
+Not counted under CLAUDE.md rule 10 (numbers written as fact and falsified): the v2 shape was written as ASSUMED, and so was my "v3 serves
+newer keys" in the plan. Kyle may rule otherwise. Next: Kyle fixes `https://` in `.env` and re-runs A15.

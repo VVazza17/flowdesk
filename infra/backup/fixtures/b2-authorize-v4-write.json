@@ -1,0 +1,31 @@
+{
+  "_fixture": "Captured 2026-12-01 from the real Backblaze B2 b2api/v4 b2_authorize_account, write key (infra/backup/verify-destination.sh, drill step A15), in the backup container on DESKTOP-GHDCBPQ. Redacted: accountId, authorizationToken, bucket id and bucket name replaced by placeholders. Everything else (structure, key order, capability names and order, numbers, nulls, URLs) is as B2 returned it. This _fixture key is the only addition.",
+  "accountId": "REDACTED-ACCOUNT-ID",
+  "apiInfo": {
+    "storageApi": {
+      "absoluteMinimumPartSize": 5000000,
+      "allowed": {
+        "buckets": [
+          {
+            "id": "REDACTED-BUCKET-ID",
+            "name": "fixture-bucket"
+          }
+        ],
+        "capabilities": [
+          "listBuckets",
+          "writeFiles",
+          "listFiles",
+          "readFileRetentions",
+          "listAllBucketNames"
+        ],
+        "namePrefix": null
+      },
+      "apiUrl": "https://api006.backblazeb2.com",
+      "downloadUrl": "https://f006.backblazeb2.com",
+      "recommendedPartSize": 100000000,
+      "s3ApiUrl": "https://s3.ca-east-006.backblazeb2.com"
+    }
+  },
+  "applicationKeyExpirationTimestamp": null,
+  "authorizationToken": "REDACTED-AUTHORIZATION-TOKEN"
+}

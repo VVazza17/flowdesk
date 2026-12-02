@@ -78,7 +78,10 @@ below).
   `recipients.txt` backups fail closed (`NoRecipient`, every day since 11-22). `/health/data` `backups` shows the weekly
   dump size (`task_runs.output_bytes`, migration 0015), the bucket's bytes, `budget_state` and `tampered`; it never
   degrades `/health/ready`. Proven against a stand-in (versitygw with Object Lock) by `infra/smoke-m2-slice2.sh`, in CI
-  (`backup-offbox`); **nothing has run against Backblaze yet**: `infra/backup/verify-destination.sh` is the real-bucket
+  (`backup-offbox`); **only the key check has run against Backblaze** (2026-12-01, A15 step 1: B2 refuses `b2_authorize_account` v2
+and v3 for this key, v4 answers; `check_key` is on v4, judged from a redacted capture of the real answer in `infra/backup/fixtures/`,
+which the self-test and the stand-in are built from: **stand-ins answer in a captured shape, never a hand-written one**; a 400 is
+`ApiRefused`; `B2_ENDPOINT` without `https://` is refused; `bash infra/mutation-check.sh b2-shell`): `infra/backup/verify-destination.sh` is the real-bucket
   probe (write mode on this PC, `--read` on the laptop). **The backup image's CI scan is REPORT-ONLY** (fixable HIGH in the
   Timescale base, which is also the stack's Postgres, and in Alpine's `age`; none in rclone). **The bump to 16.16 is approved
   for AFTER IDEA-029's drill passes, never before (Kyle, 2026-11-26): drill, then a fresh verified backup, then the bump per

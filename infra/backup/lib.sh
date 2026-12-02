@@ -116,13 +116,14 @@ exit_code_for_class() {
 # environment, curl from a config on stdin. NOTHING a provider returns is logged or stored: B2's (and S3's) error
 # bodies echo the access key ID, which is itself a secret here, so only a class name ever leaves this file.
 
-# The SigV4 region for an endpoint: s3.<region>.backblazeb2.com -> <region>. B2_REGION overrides it (the stand-in).
+# The SigV4 region for an endpoint: https://s3.<region>.backblazeb2.com -> <region>. B2_REGION overrides it (the
+# stand-in, which is plain http). Without B2_REGION the endpoint must start with https://: a bare host was accepted
+# until 2026-12-01 (MEASURED: the real .env had none), and curl sends a schemeless URL over plain http.
+# Every script's preflight goes through here, so a missing scheme fails at once as configuration.
 #   s3_region ENDPOINT
 s3_region() {
   if [ -n "${B2_REGION:-}" ]; then echo "$B2_REGION"; return 0; fi
-  local host=${1#*://}
-  host=${host%%/*}
-  [[ $host =~ ^s3\.([a-z0-9-]+)\.backblazeb2\.com$ ]] || return 1
+  [[ $1 =~ ^https://s3\.([a-z0-9-]+)\.backblazeb2\.com/?$ ]] || return 1
   echo "${BASH_REMATCH[1]}"
 }
 
@@ -252,21 +253,41 @@ retention_ok() {
 WRITE_CAPABILITIES="listBuckets listAllBucketNames listFiles writeFiles readFileRetentions"
 READ_CAPABILITIES="listBuckets listAllBucketNames listFiles readFiles readFileRetentions"
 
-# Judge a b2_authorize_account (v2) answer: the key must be restricted to BUCKET and hold no capability outside the
-# set for MODE. Prints ok, CapabilityTooBroad (an extra capability, or no bucket restriction: pages), ConfigInvalid
-# (another bucket, or a required capability missing) or CapabilityUnknown (the answer is not the shape expected:
-# ASSUMED v2 shape, so a changed API fails closed instead of passing). With CAP_INFO_FILE set, also writes the
-# bucket and capability NAMES there (not secret) for the probe to show.   judge_capabilities FILE BUCKET write|read
+# Judge a b2_authorize_account (v4) answer: the key must be restricted to exactly one bucket, BUCKET, and hold no
+# capability outside the set for MODE. Prints:
+#   ok
+#   CapabilityTooBroad  an extra capability, or not restricted to exactly one bucket (the list missing, null, empty, or
+#                       naming more than one, even if one of them is BUCKET): pages
+#   ConfigInvalid       restricted to one other bucket, or a required capability missing
+#   CapabilityUnknown   not the shape expected, so a changed API fails closed instead of passing
+# The shape is MEASURED (2026-12-01, the real write key): infra/backup/fixtures/b2-authorize-v4-write.json, which the
+# self-test and the smoke's stand-in are built from. Until then it was the v2 shape, ASSUMED, and the stand-in was
+# built from the same assumption, so it could not catch it. With CAP_INFO_FILE set, also writes the bucket and
+# capability NAMES there (not secret) for the probe to show.   judge_capabilities FILE BUCKET write|read
 judge_capabilities() {
-  local file=$1 bucket=$2 mode=$3 allowed caps name c extra="" missing=""
+  local file=$1 bucket=$2 mode=$3 allowed caps buckets c extra="" missing=""
   allowed=$WRITE_CAPABILITIES
   [ "$mode" = write ] || allowed=$READ_CAPABILITIES
-  name=$(jq -r '.allowed.bucketName // empty' "$file" 2> /dev/null) || { echo CapabilityUnknown; return 0; }
-  caps=$(jq -r '.allowed.capabilities[]?' "$file" 2> /dev/null | tr '\n' ' ') || { echo CapabilityUnknown; return 0; }
-  [ -n "$caps" ] || { echo CapabilityUnknown; return 0; }
-  [ -z "${CAP_INFO_FILE:-}" ] || echo "bucket=${name:-<all buckets>} capabilities=${caps% }" > "$CAP_INFO_FILE"
-  [ -n "$name" ] || { echo CapabilityTooBroad; return 0; }
-  [ "$name" = "$bucket" ] || { echo ConfigInvalid; return 0; }
+  caps=$(jq -r '.apiInfo.storageApi.allowed.capabilities
+    | if type == "array" and length > 0 and all(.[]; type == "string") then .[] else error("shape") end' "$file" 2> /dev/null) \
+    || { echo CapabilityUnknown; return 0; }
+  caps=$(printf '%s\n' "$caps" | tr '\n' ' ')
+  # One bucket name per line; "N" for no restriction (the list missing, null or empty); "?" for a shape not known.
+  # Neither can be a bucket name (B2 names are 6 to 63 characters).
+  # DECISION: an empty list is read as unrestricted, so it pages. What B2 means by one is not documented (ASSUMED).
+  buckets=$(jq -r '.apiInfo.storageApi.allowed
+    | if (.buckets == null) or (.buckets == []) then "N"
+      elif (.buckets | type) != "array" then "?"
+      elif all(.buckets[]; type == "object" and (.name | type) == "string") then .buckets[].name
+      else "?" end' "$file" 2> /dev/null) || { echo CapabilityUnknown; return 0; }
+  [ "$buckets" != "?" ] || { echo CapabilityUnknown; return 0; }
+  if [ -n "${CAP_INFO_FILE:-}" ]; then
+    if [ "$buckets" = N ]; then c="<all buckets>"; else c=$(printf '%s' "$buckets" | tr '\n' ','); fi
+    echo "bucket=$c capabilities=${caps% }" > "$CAP_INFO_FILE"
+  fi
+  [ "$buckets" != N ] || { echo CapabilityTooBroad; return 0; }
+  [ "$(printf '%s\n' "$buckets" | grep -c '')" -eq 1 ] || { echo CapabilityTooBroad; return 0; }
+  [ "$buckets" = "$bucket" ] || { echo ConfigInvalid; return 0; }
   for c in $caps; do
     case " $allowed " in *" $c "*) ;; *) extra+="$c " ;; esac
   done
@@ -280,14 +301,28 @@ judge_capabilities() {
   echo ok
 }
 
+# The b2_authorize_account version that answers this bucket's keys. MEASURED 2026-12-01 with the real write key: v2
+# and v3 answer 400 bad_request, "This request is not currently supported on API version number N"; v4 answers 200.
+B2_AUTHORIZE_DEFAULT=https://api.backblazeb2.com/b2api/v4/b2_authorize_account
+
+# What an answer from b2_authorize_account was.   classify_authorize CODE
+# A 400 is ApiRefused: B2 refusing the request itself, as it refused v2 and v3 for this key. It used to fall through
+# to the generic S3Failed, which named nothing (drill step A15, 2026-12-01). Every other code is classify_http's.
+classify_authorize() {
+  case $1 in
+    400) echo ApiRefused ;;
+    *) classify_http "$1" ;;
+  esac
+}
+
 # Ask B2 what the key in S3_KEY_ID / S3_SECRET may do, and judge it.   check_key BUCKET write|read
 # Prints a class. The answer holds an authorization token: it stays in a private temp file and is deleted.
 check_key() {
   local out code cls
   out=$(mktemp)
   code=$(printf 'user = "%s:%s"\n' "$S3_KEY_ID" "$S3_SECRET" |
-    curl -sS -K - -o "$out" -w '%{http_code}' -m 30 "${B2_AUTHORIZE_URL:-https://api.backblazeb2.com/b2api/v2/b2_authorize_account}" 2> /dev/null || true)
-  cls=$(classify_http "$code")
+    curl -sS -K - -o "$out" -w '%{http_code}' -m 30 "${B2_AUTHORIZE_URL:-$B2_AUTHORIZE_DEFAULT}" 2> /dev/null || true)
+  cls=$(classify_authorize "$code")
   if [ "$cls" = ok ]; then judge_capabilities "$out" "$1" "$2"; else echo "$cls"; fi
   rm -f "$out"
 }

@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # Assertions over lib.sh's pure logic. Not part of the image: infra/smoke-m2-slice2.sh mounts it and runs it
 # inside the image, where the busybox `date` and awk that production uses are the ones being tested.
+#   LIB      the library under test (default the image's); infra/backup/mutations.sh points it at a broken copy
+#   FIXTURE  the real b2_authorize_account answer (the smoke mounts infra/backup/fixtures/ at /fixtures)
 set -uo pipefail
-. /opt/backup/lib.sh
+LIB=${LIB:-/opt/backup/lib.sh}
+FIXTURE=${FIXTURE:-/fixtures/b2-authorize-v4-write.json}
+export LIB
+# shellcheck source=lib.sh
+. "$LIB"
 export TZ=America/New_York
 bad=0
 check() { # DESCRIPTION EXPECTED ACTUAL
@@ -90,7 +96,11 @@ rm -f "$r"
 echo "-- the S3 region of a B2 endpoint"
 check "s3.us-west-004.backblazeb2.com" us-west-004 "$(B2_REGION= s3_region https://s3.us-west-004.backblazeb2.com)"
 check "a trailing slash" eu-central-003 "$(B2_REGION= s3_region https://s3.eu-central-003.backblazeb2.com/)"
-fails "another host is refused without B2_REGION" env B2_REGION= bash -c '. /opt/backup/lib.sh; s3_region https://example.com'
+check "the real bucket's region (2026-12-01)" ca-east-006 "$(B2_REGION= s3_region https://s3.ca-east-006.backblazeb2.com)"
+fails "another host is refused without B2_REGION" env B2_REGION= bash -c '. "$LIB"; s3_region https://example.com'
+fails "no scheme is refused (the real .env, 2026-12-01: curl would send it over plain http)" env B2_REGION= bash -c '. "$LIB"; s3_region s3.ca-east-006.backblazeb2.com'
+fails "http:// is refused" env B2_REGION= bash -c '. "$LIB"; s3_region http://s3.ca-east-006.backblazeb2.com'
+fails "a path after the host is refused" env B2_REGION= bash -c '. "$LIB"; s3_region https://s3.ca-east-006.backblazeb2.com/x'
 check "B2_REGION overrides (the stand-in)" us-east-1 "$(B2_REGION=us-east-1 s3_region http://standin:7070)"
 
 echo "-- what an HTTP answer was"
@@ -100,6 +110,15 @@ for c in 429 500 502 503; do check "$c is transient" Unreachable "$(classify_htt
 for c in 401 403; do check "$c is the key" AuthRefused "$(classify_http $c)"; done
 check "404 is configuration" ConfigInvalid "$(classify_http 404)"
 check "anything else" S3Failed "$(classify_http 409)"
+
+echo "-- what an answer from b2_authorize_account was"
+check "400 is the API refusing the request (v2 and v3, MEASURED 2026-12-01), never S3Failed" ApiRefused "$(classify_authorize 400)"
+check "401 is the key" AuthRefused "$(classify_authorize 401)"
+check "200" ok "$(classify_authorize 200)"
+check "503 is transient" Unreachable "$(classify_authorize 503)"
+check "409 stays the generic class" S3Failed "$(classify_authorize 409)"
+check "the default is v4, the version that answers (MEASURED 2026-12-01)" \
+  https://api.backblazeb2.com/b2api/v4/b2_authorize_account "$B2_AUTHORIZE_DEFAULT"
 
 echo "-- what an rclone failure was (text from rclone v1.76.0 against the stand-in)"
 rcl() { local f; f=$(mktemp); printf '%s\n' "$2" > "$f"; classify_rclone "$1" "$f"; rm -f "$f"; }
@@ -155,27 +174,75 @@ printf '<Error><Code>NoSuchObjectLockConfiguration</Code></Error>' > "$r"
 fails "no retention at all" retention_ok "$r" "$now" 30
 rm -f "$r"
 
-echo "-- the key's capabilities (b2_authorize_account v2 shape; ASSUMED until the real-bucket probe shows it)"
+echo "-- the key's capabilities (b2_authorize_account v4: the REAL answer, $FIXTURE)"
+# Every case below is the captured answer changed by one jq filter, so the shape under test is B2's, not ours. Until
+# 2026-12-01 these cases were a hand-made v2 shape, and the stand-in was built from the same assumption: both passed,
+# and the real service refused v2 (drill step A15).
 j=$(mktemp)
-cap() { printf '{"accountId":"a","allowed":{"bucketId":"b","bucketName":%s,"capabilities":[%s],"namePrefix":null},"authorizationToken":"t"}' "$1" "$2" > "$j"; judge_capabilities "$j" fdbk "$3"; }
+[ -s "$FIXTURE" ] || { echo "FAIL: the fixture is not there: $FIXTURE"; bad=1; }
+fx() { jq "$1" "$FIXTURE" > "$j" && judge_capabilities "$j" "$2" "$3"; }   # FILTER BUCKET MODE
+setcaps() { printf '.apiInfo.storageApi.allowed.capabilities = [%s]' "$1"; }
+BK='.apiInfo.storageApi.allowed.buckets'
 W='"listBuckets","listAllBucketNames","listFiles","writeFiles","readFileRetentions"'
 R='"listBuckets","listAllBucketNames","listFiles","readFiles","readFileRetentions"'
-check "the write key as specified" ok "$(cap '"fdbk"' "$W" write)"
-check "the read key as specified" ok "$(cap '"fdbk"' "$R" read)"
-check "without the two S3-compatibility capabilities, still allowed" ok "$(cap '"fdbk"' '"listFiles","writeFiles","readFileRetentions"' write)"
+check "the real write key's answer, as captured" ok "$(fx . fixture-bucket write)"
+check "the read key (the captured answer with the read capabilities)" ok "$(fx "$(setcaps "$R")" fixture-bucket read)"
+check "the write key's answer presented as the read key: too broad (writeFiles)" CapabilityTooBroad "$(fx . fixture-bucket read)"
+check "without the two S3-compatibility capabilities, still allowed" ok "$(fx "$(setcaps '"listFiles","writeFiles","readFileRetentions"')" fixture-bucket write)"
 for extra in deleteFiles bypassGovernance writeFileRetentions writeBucketRetentions writeBuckets writeKeys shareFiles readFiles writeFileLegalHolds; do
-  check "write key plus $extra: too broad" CapabilityTooBroad "$(cap '"fdbk"' "$W,\"$extra\"" write)"
+  check "write key plus $extra: too broad" CapabilityTooBroad "$(fx "$(setcaps "$W,\"$extra\"")" fixture-bucket write)"
 done
-check "read key plus writeFiles: too broad" CapabilityTooBroad "$(cap '"fdbk"' "$R,\"writeFiles\"" read)"
-check "not restricted to a bucket: too broad" CapabilityTooBroad "$(cap null "$W" write)"
-check "restricted to another bucket" ConfigInvalid "$(cap '"elsewhere"' "$W" write)"
-check "missing writeFiles" ConfigInvalid "$(cap '"fdbk"' '"listFiles","readFileRetentions"' write)"
-check "missing readFileRetentions (the lock could not be checked)" ConfigInvalid "$(cap '"fdbk"' '"listFiles","writeFiles"' write)"
-printf '{"apiInfo":{"storageApi":{"allowed":[]}}}' > "$j"
-check "another shape (v3): unknown, fails closed" CapabilityUnknown "$(judge_capabilities "$j" fdbk write)"
+check "read key plus writeFiles: too broad" CapabilityTooBroad "$(fx "$(setcaps "$R,\"writeFiles\"")" fixture-bucket read)"
+check "missing writeFiles" ConfigInvalid "$(fx "$(setcaps '"listFiles","readFileRetentions"')" fixture-bucket write)"
+check "missing readFileRetentions (the lock could not be checked)" ConfigInvalid "$(fx "$(setcaps '"listFiles","writeFiles"')" fixture-bucket write)"
+echo "-- the bucket restriction: exactly one bucket, the configured one"
+check "restricted to one other bucket" ConfigInvalid "$(fx . flowdesk-other write)"
+check "restricted to one other bucket (the name changed in the answer)" ConfigInvalid "$(fx "$BK[0].name = \"elsewhere\"" fixture-bucket write)"
+check "the bucket list null: unrestricted, too broad" CapabilityTooBroad "$(fx "$BK = null" fixture-bucket write)"
+check "the bucket list missing: unrestricted, too broad" CapabilityTooBroad "$(fx "del($BK)" fixture-bucket write)"
+check "the bucket list empty: read as unrestricted, too broad" CapabilityTooBroad "$(fx "$BK = []" fixture-bucket write)"
+# Rule 9: a second bucket whose entry would WIN a lookup that stopped at the first match, or at the last.
+check "two buckets, ours first: too broad" CapabilityTooBroad "$(fx "$BK += [{\"id\":\"x\",\"name\":\"elsewhere\"}]" fixture-bucket write)"
+check "two buckets, ours second: too broad" CapabilityTooBroad "$(fx "$BK = [{\"id\":\"x\",\"name\":\"elsewhere\"}] + $BK" fixture-bucket write)"
+check "ours listed twice: still two entries, too broad" CapabilityTooBroad "$(fx "$BK += $BK" fixture-bucket write)"
+echo "-- shapes that are not the v4 answer fail closed"
+printf '{"accountId":"a","allowed":{"bucketId":"b","bucketName":"fixture-bucket","capabilities":[%s],"namePrefix":null},"authorizationToken":"t"}' "$W" > "$j"
+check "the v2 shape (the old assumption): unknown" CapabilityUnknown "$(judge_capabilities "$j" fixture-bucket write)"
+printf '{"code":"bad_request","message":"This request is not currently supported on API version number 2","status":400}' > "$j"
+check "the measured 400 error body: unknown" CapabilityUnknown "$(judge_capabilities "$j" fixture-bucket write)"
+check "allowed is a list: unknown" CapabilityUnknown "$(fx '.apiInfo.storageApi.allowed = []' fixture-bucket write)"
+check "buckets is a string: unknown" CapabilityUnknown "$(fx "$BK = \"fixture-bucket\"" fixture-bucket write)"
+check "a bucket entry without a name: unknown" CapabilityUnknown "$(fx "$BK = [{\"id\":\"x\"}]" fixture-bucket write)"
+check "no capabilities: unknown" CapabilityUnknown "$(fx "$(setcaps '')" fixture-bucket write)"
+check "a capability that is not a string: unknown" CapabilityUnknown "$(fx "$(setcaps '"listFiles",7')" fixture-bucket write)"
 printf 'not json' > "$j"
-check "not JSON: unknown" CapabilityUnknown "$(judge_capabilities "$j" fdbk write)"
-rm -f "$j"
+check "not JSON: unknown" CapabilityUnknown "$(judge_capabilities "$j" fixture-bucket write)"
+CAP_INFO_FILE=$j.info judge_capabilities "$FIXTURE" fixture-bucket write > /dev/null
+check "what the probe shows: names only, in B2's order" \
+  "bucket=fixture-bucket capabilities=listBuckets writeFiles listFiles readFileRetentions listAllBucketNames" "$(cat "$j.info")"
+rm -f "$j" "$j.info"
+
+echo "-- check_key end to end, with curl replaced by a function (what was asked, and what the answer becomes)"
+cu=$(mktemp -d)
+curl() { # records the URL, writes $cu/body to -o, prints $cu/code; the key config on stdin is read and dropped
+  local o="" a=""
+  while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift 2 ;; *) a=$1; shift ;; esac; done
+  cat > /dev/null
+  printf '%s' "$a" > "$cu/url"
+  [ -z "$o" ] || cp "$cu/body" "$o"
+  cat "$cu/code"
+}
+export S3_KEY_ID=fake S3_SECRET=fake
+cp "$FIXTURE" "$cu/body"; printf 200 > "$cu/code"
+check "200 with the real answer: ok" ok "$(B2_AUTHORIZE_URL= check_key fixture-bucket write)"
+check "it asked v4" https://api.backblazeb2.com/b2api/v4/b2_authorize_account "$(cat "$cu/url")"
+printf '{"code":"bad_request","message":"not supported on API version number 4","status":400}' > "$cu/body"; printf 400 > "$cu/code"
+check "400: ApiRefused, never S3Failed" ApiRefused "$(B2_AUTHORIZE_URL= check_key fixture-bucket write)"
+printf 401 > "$cu/code"
+check "401: AuthRefused" AuthRefused "$(B2_AUTHORIZE_URL= check_key fixture-bucket write)"
+unset -f curl
+unset S3_KEY_ID S3_SECRET
+rm -rf "$cu"
 
 echo "-- which backups go up (only those younger than the lock period)"
 now=$(date -u -d '2026-11-25 12:00:00' +%s)
@@ -195,7 +262,7 @@ check "Unreachable is transient" 75 "$(exit_code_for_class Unreachable)"
 check "Unavailable is transient" 75 "$(exit_code_for_class Unavailable)"
 for c in AuthRefused CapabilityTooBroad NotLocked Tampered OverBudget; do check "$c pages at once (76)" 76 "$(exit_code_for_class $c)"; done
 for c in NoRecipient ConfigInvalid BadDatabaseName; do check "$c is configuration" 78 "$(exit_code_for_class $c)"; done
-for c in DumpFailed DumpUnreadable EncryptFailed ReadFailed NoTimescale UploadFailed S3Failed SizeMismatch NothingToCopy CapabilityUnknown something-new; do
+for c in DumpFailed DumpUnreadable EncryptFailed ReadFailed NoTimescale UploadFailed S3Failed SizeMismatch NothingToCopy CapabilityUnknown ApiRefused something-new; do
   check "$c takes the long cap" 1 "$(exit_code_for_class $c)"
 done
 # retry_plan RC NOW DELAY BASE TRANSIENT_CAP LONG_CAP NEXT_SLOT -> "NEXT_TRY NEW_DELAY"

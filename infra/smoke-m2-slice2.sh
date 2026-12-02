@@ -8,8 +8,10 @@
 #                     retention, and nothing else (no delete, no bypass, no read); the reader may list and download.
 #   flowdesk-smoke-t  the same, for the tampering and budget cases, so they cannot spoil the main bucket.
 #   flowdesk-open     NO lock, and the writer may delete: the probe must FAIL on it, and the copy must say NotLocked.
-# B2's own key check (b2_authorize_account) is stood in for by static JSON files on a tiny HTTP server, one per case
-# (the v2 shape, ASSUMED until the real-bucket probe shows the real answer). The same server is the dead-man monitor.
+# B2's own key check (b2_authorize_account) is stood in for by static JSON files on a tiny HTTP server, one per case,
+# each made from B2's REAL v4 answer (infra/backup/fixtures/b2-authorize-v4-write.json, captured 2026-12-01) changed
+# by one jq filter. Until then they were a hand-made v2 shape, built from the same assumption as the code, so the
+# smoke passed and the real service refused v2 (drill step A15). The same server is the dead-man monitor.
 #
 # What it does NOT prove, and cannot: Backblaze's semantics (capabilities enforced on S3 calls, lifecycle, caps, path
 # style). infra/backup/verify-destination.sh proves those against the real bucket; the slice closes on the drill in
@@ -53,7 +55,7 @@ wait_ready
 
 echo "== the library's logic (schedule, catch-up, backoff, retention, recipients, S3 answers, capabilities, budget)"
 docker compose run --rm --no-deps -T -v "$(winpath "$PWD/infra/backup/selftest.sh"):/selftest.sh:ro" \
-  --entrypoint bash backup /selftest.sh > "$work/selftest.out" 2> "$work/err.log" || { cat "$work/selftest.out"; fail "selftest failed"; }
+  -v "$(winpath "$PWD/infra/backup/fixtures"):/fixtures:ro" --entrypoint bash backup /selftest.sh > "$work/selftest.out" 2> "$work/err.log" || { cat "$work/selftest.out"; fail "selftest failed"; }
 grep -q '^FAIL' "$work/selftest.out" && { cat "$work/selftest.out"; fail "selftest reported a failure"; }
 echo "ok: $(grep -c '^ok:' "$work/selftest.out") assertions"
 
@@ -86,20 +88,29 @@ docker run -d --name "$STANDIN" --network "$network" --network-alias standin \
   -e "ROOT_ACCESS_KEY=$ROOT_KEY" -e "ROOT_SECRET_KEY=$ROOT_SECRET" --entrypoint sh versity/versitygw:v1.11.0 \
   -c 'mkdir -p /tmp/iam /tmp/vers /tmp/data; exec versitygw --iam-dir /tmp/iam --port :7070 --admin-port :7071 posix --versioning-dir /tmp/vers /tmp/data' > /dev/null
 mkdir -p "$work/stub/www/cgi-bin"
-caps() { # BUCKET-OR-null CAPABILITIES -> a b2_authorize_account (v2) answer
-  printf '{"accountId":"smoke","allowed":{"bucketId":"x","bucketName":%s,"capabilities":[%s],"namePrefix":null},"apiUrl":"http://x","authorizationToken":"not-a-real-token"}\n' "$1" "$2"
-}
-W='"listBuckets","listAllBucketNames","listFiles","writeFiles","readFileRetentions"'
-R='"listBuckets","listAllBucketNames","listFiles","readFiles","readFileRetentions"'
-caps '"flowdesk-smoke"' "$W" > "$work/stub/www/write.json"
-caps '"flowdesk-smoke-t"' "$W" > "$work/stub/www/write-t.json"
-caps '"flowdesk-open"' "$W" > "$work/stub/www/write-open.json"
-caps '"flowdesk-smoke"' "$R" > "$work/stub/www/read.json"
-caps '"flowdesk-smoke"' "$W,\"deleteFiles\"" > "$work/stub/www/toobroad.json"
-caps null "$W" > "$work/stub/www/unrestricted.json"
-printf '{"apiInfo":{"storageApi":{"allowed":[]}}}\n' > "$work/stub/www/v3.json"
+# Each answer is B2's real v4 answer (the fixture) with its bucket list and capabilities set by jq. jq runs in the
+# backup image: the host may not have it.
+docker compose run --rm --no-deps -T -v "$(winpath "$PWD/infra/backup/fixtures"):/fixtures:ro" \
+  -v "$(winpath "$work/stub/www"):/www" --entrypoint bash backup -ec '
+  F=/fixtures/b2-authorize-v4-write.json
+  A=.apiInfo.storageApi.allowed
+  W="[\"listBuckets\",\"listAllBucketNames\",\"listFiles\",\"writeFiles\",\"readFileRetentions\"]"
+  R="[\"listBuckets\",\"listAllBucketNames\",\"listFiles\",\"readFiles\",\"readFileRetentions\"]"
+  ans() { jq --arg b "$1" --argjson c "$2" "$A.buckets[0].name = \$b | $A.capabilities = \$c" "$F" > "/www/$3"; }  # BUCKET CAPS FILE
+  ans flowdesk-smoke "$W" write.json
+  ans flowdesk-smoke-t "$W" write-t.json
+  ans flowdesk-open "$W" write-open.json
+  ans flowdesk-smoke "$R" read.json
+  ans flowdesk-smoke "$(jq -c ". + [\"deleteFiles\"]" <<< "$W")" toobroad.json
+  jq "$A.buckets = null" /www/write.json > /www/unrestricted.json
+  jq "$A.buckets += [{\"id\":\"x\",\"name\":\"flowdesk-smoke-t\"}]" /www/write.json > /www/two-buckets.json
+  # The shape the code assumed until 2026-12-01 (v2): now an unknown answer, which must fail closed.
+  jq -n --argjson c "$W" "{accountId: \"smoke\", allowed: {bucketId: \"x\", bucketName: \"flowdesk-smoke\", capabilities: \$c, namePrefix: null}, authorizationToken: \"not-a-real-token\"}" > /www/v2-shape.json
+  chmod a+r /www/*.json' > /dev/null 2> "$work/err.log" || fail "making the stand-in's b2_authorize_account answers"
 echo ok > "$work/stub/www/ping"
 printf '#!/bin/sh\necho "Status: 401 Unauthorized"\necho "Content-type: application/json"\necho\necho "{\\"status\\":401}"\n' > "$work/stub/www/cgi-bin/refused"
+# B2's answer to v2 and v3 for the real key (MEASURED 2026-12-01, drill step A15): the body as B2 sent it.
+printf '#!/bin/sh\necho "Status: 400 Bad Request"\necho "Content-type: application/json"\necho\necho "{\\"code\\":\\"bad_request\\",\\"message\\":\\"This request is not currently supported on API version number 2\\",\\"status\\":400}"\n' > "$work/stub/www/cgi-bin/badreq"
 printf '#!/bin/sh\necho "Content-type: text/plain"\necho\necho ok\n' > "$work/stub/www/cgi-bin/hb"
 chmod 755 "$work/stub/www/cgi-bin/"*
 docker run -d --name "$AUTHSTUB" --network "$network" --network-alias authstub -v "$(winpath "$work/stub/www"):/www:ro" \
@@ -209,7 +220,11 @@ v=$(bk -e B2_BUCKET=flowdesk-open -e B2_AUTHORIZE_URL=http://authstub:8080/write
 printf '%s\n' "$v" | grep -q '^RESULT: FAIL' || { echo "$v" >&2; fail "the probe passed a bucket with no lock where the key can delete"; }
 printf '%s\n' "$v" | grep -q 'the version was DELETED' || { echo "$v" >&2; fail "the probe should name the delete it was allowed"; }
 printf '%s\n' "$v" | grep -q '^exit=1$' || fail "the probe should exit 1 on the open bucket"
-echo "ok: write key OK, read key OK, the open bucket FAILS (deleted, not locked)"
+v=$(bk -e B2_AUTHORIZE_URL=http://authstub:8080/cgi-bin/badreq -- /opt/backup/verify-destination.sh; echo "exit=$?") || true
+printf '%s\n' "$v" | grep -q 'FAIL  the key: ApiRefused' || { echo "$v" >&2; fail "the probe should name a 400 from authorize ApiRefused (drill step A15 said S3Failed)"; }
+v=$(bk -e B2_REGION= -e B2_ENDPOINT=s3.ca-east-006.backblazeb2.com -- /opt/backup/verify-destination.sh; echo "exit=$?") || true
+printf '%s\n' "$v" | grep -q 'B2_ENDPOINT is not https://' || { echo "$v" >&2; fail "the probe should refuse an endpoint without https://"; }
+echo "ok: write key OK, read key OK, the open bucket FAILS (deleted, not locked), a 400 is ApiRefused, no https:// is refused"
 
 echo "== the key check refuses a key that could undo the protection, and pages (exit 76)"
 expect_copy() { # NAME AUTHFILE-OR-URL EXIT CLASS [extra -e flags]
@@ -224,7 +239,10 @@ expect_copy() { # NAME AUTHFILE-OR-URL EXIT CLASS [extra -e flags]
 expect_copy "a key with deleteFiles" http://authstub:8080/toobroad.json 76 CapabilityTooBroad
 expect_copy "a key not restricted to the bucket" http://authstub:8080/unrestricted.json 76 CapabilityTooBroad
 expect_copy "a refused key (401)" http://authstub:8080/cgi-bin/refused 76 AuthRefused
-expect_copy "an answer in another shape (v3)" http://authstub:8080/v3.json 78 ConfigInvalid
+expect_copy "a key restricted to two buckets, ours among them" http://authstub:8080/two-buckets.json 76 CapabilityTooBroad
+expect_copy "an answer in the old v2 shape" http://authstub:8080/v2-shape.json 78 ConfigInvalid
+expect_copy "authorize refuses the request (400, as B2 refused v2 and v3)" http://authstub:8080/cgi-bin/badreq 1 ApiRefused
+expect_copy "an endpoint without https://" http://authstub:8080/write.json 78 ConfigInvalid -e B2_REGION= -e B2_ENDPOINT=s3.ca-east-006.backblazeb2.com
 expect_copy "a key for another bucket" http://authstub:8080/write-t.json 78 ConfigInvalid
 expect_copy "a bucket with no lock" http://authstub:8080/write-open.json 76 NotLocked -e B2_BUCKET=flowdesk-open
 expect_copy "a wrong secret on the S3 calls" http://authstub:8080/write.json 76 AuthRefused -e B2_APPLICATION_KEY=wrongsecretwrongsecret

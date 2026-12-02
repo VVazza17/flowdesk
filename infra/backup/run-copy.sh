@@ -65,7 +65,8 @@ cls=$(check_key "$B2_BUCKET" write)
 case $cls in
   ok) ;;
   CapabilityTooBroad) fail CapabilityTooBroad "the B2 key holds a capability outside its list, or is not restricted to $B2_BUCKET" ;;
-  CapabilityUnknown) fail ConfigInvalid "b2_authorize_account did not answer in the expected (v2) shape" ;;
+  CapabilityUnknown) fail ConfigInvalid "b2_authorize_account did not answer in the expected (v4) shape" ;;
+  ApiRefused) fail ApiRefused "b2_authorize_account refused the request itself (HTTP 400): an API version B2 no longer serves for this key?" ;;
   ConfigInvalid) fail ConfigInvalid "the B2 key is restricted to another bucket, or lacks writeFiles, listFiles or readFileRetentions" ;;
   *) fail "$cls" "b2_authorize_account refused or failed ($cls)" ;;
 esac

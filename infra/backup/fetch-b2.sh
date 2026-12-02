@@ -13,6 +13,7 @@ say() { echo "$*" >&2; }
 for v in B2_BUCKET B2_ENDPOINT B2_KEY_ID B2_APPLICATION_KEY; do
   [ -n "${!v:-}" ] || { say "FAIL: $v is empty"; exit 1; }
 done
+s3_region "$B2_ENDPOINT" > /dev/null || { say "FAIL: B2_ENDPOINT is not https://s3.<region>.backblazeb2.com"; exit 1; }
 export S3_KEY_ID=$B2_KEY_ID S3_SECRET=$B2_APPLICATION_KEY
 work=$(mktemp -d /tmp/fetch.XXXXXX)
 trap 'rm -rf "$work"' EXIT

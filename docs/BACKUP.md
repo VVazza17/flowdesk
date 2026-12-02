@@ -180,7 +180,8 @@ exists (the stack runs on the desktop). Git history keeps it.
 | | Where | State |
 |---|---|---|
 | Scheduling, encryption, upload, lock check, key check, tamper and budget checks, restore with the read key, fail-closed, catch-up, alerts, health | `infra/smoke-m2-slice2.sh` against versitygw (an S3 stand-in with Object Lock), in CI (`backup-offbox`) | **Run** |
-| Backblaze itself: capabilities enforced on S3 calls, default retention, lifecycle, caps, the v2 `b2_authorize_account` shape, path-style requests | `infra/backup/verify-destination.sh` against the real bucket | **Not run yet** (Kyle's setup steps first) |
+| Backblaze itself: capabilities enforced on S3 calls, default retention, lifecycle, caps, path-style requests | `infra/backup/verify-destination.sh` against the real bucket | **Not run yet** (A15; its first run stopped at step 1, 2026-12-01) |
+| The `b2_authorize_account` answer the key check reads | the real write key, in the backup container | **MEASURED 2026-12-01:** v2 and v3 refuse this key (400 `bad_request`); v4 answers. The answer is kept, redacted, as `infra/backup/fixtures/b2-authorize-v4-write.json`, and the self-test and the stand-in are built from it |
 
 ### What runs, and where
 
@@ -273,6 +274,9 @@ BACKUP_PING_URL=<the backup check's ping URL>
 # HEARTBEAT_URL stays BLANK on this PC (Kyle, 2026-11-26): it is off or asleep most nights, so it would page nightly.
 ```
 
+`B2_ENDPOINT` must start with `https://`. Without it every script refuses at its preflight (`ConfigInvalid`, "B2_ENDPOINT
+is not https://..."), since 2026-12-01. Before that a bare host was accepted and curl would have sent it over plain http.
+
 On the laptop, for the drill only: `B2_BUCKET`, `B2_ENDPOINT`, `B2_READ_KEY_ID`, `B2_READ_APPLICATION_KEY`. **The read
 key is never on the stack machine; the write key is never on the laptop.** Both key IDs and both keys are secrets:
 `.env` and the password manager only, never chat, logs or stored errors (the `HEARTBEAT_URL` rule).
@@ -344,7 +348,7 @@ A stale backup does **not** degrade `/health/ready`; it shows on `/health/data` 
 | `Unreachable` (B2 or the network away, 429, 5xx), or `task_runs` not writable | 75 | up to **30 minutes** | no |
 | `AuthRefused`, `CapabilityTooBroad`, `NotLocked`, `Tampered`, `OverBudget` | 76 | up to **6 hours** (the fix is made in Backblaze's console, which this machine cannot see) | **yes**, once |
 | `NoRecipient`, `ConfigInvalid`, `BadDatabaseName` | 78 | **not before the next slot** | no |
-| Everything else (`DumpFailed`, `UploadFailed`, `S3Failed`, `SizeMismatch`, ...) | 1 | up to **6 hours** | no |
+| Everything else (`DumpFailed`, `UploadFailed`, `S3Failed`, `SizeMismatch`, `ApiRefused`: `b2_authorize_account` answered 400, ...) | 1 | up to **6 hours** | no |
 
 "Not before the next slot" is held in the scheduler's memory only, so `docker compose -p flowdesk restart backup`
 retries at once. That is also how a changed `.env` or `recipients.txt` is picked up. A plan change, recorded: the plan
@@ -514,10 +518,12 @@ match.**
 - **Backblaze's behaviour is ASSUMED until `verify-destination.sh` runs against the real bucket:**
   - capabilities enforced on S3 calls;
   - path-style requests;
-  - the v2 `b2_authorize_account` shape;
   - default retention applied to S3 uploads;
   - what a cap does.
 
-  The stand-in proves FlowDesk's logic, never B2's semantics.
-- **The shell scripts' keyed lookups** (an object by name) are covered by the smoke's cases and the self-test, not by a
-  mutation harness: `tools/mutate.py` mutates `backend/` only.
+  The stand-in proves FlowDesk's logic, never B2's semantics. **The `b2_authorize_account` answer is no longer on this
+  list** (MEASURED 2026-12-01, v4; the fixture). It was, as "the v2 shape", and the stand-in was built from the same
+  assumption, so both passed and the real service refused v2 at A15.
+- **The shell scripts' keyed lookups:** the key check (one bucket, the configured one; the capabilities; a 400) and the
+  endpoint check are mutation-checked by `bash infra/mutation-check.sh b2-shell` (`infra/backup/mutations.sh`, 2026-12-01).
+  The rest (an object by name) is covered by the smoke's cases and the self-test only.

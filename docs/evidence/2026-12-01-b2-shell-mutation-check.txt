@@ -1,0 +1,21 @@
+bash infra/mutation-check.sh b2-shell  (2026-12-02T04:56:50Z, DESKTOP-GHDCBPQ, working tree before commit)
+baseline: 153 assertions pass
+caught    the bucket name is not compared  (FAIL: restricted to one other bucket (expected 'ConfigInvalid', got 'ok'))
+caught    more than one bucket passes (the count check removed)  (FAIL: two buckets, ours first: too broad (expected 'CapabilityTooBroad', got 'ConfigInvalid'))
+caught    only the first bucket is read  (FAIL: two buckets, ours first: too broad (expected 'CapabilityTooBroad', got 'ok'))
+caught    only the last bucket is read  (FAIL: two buckets, ours first: too broad (expected 'CapabilityTooBroad', got 'ConfigInvalid'))
+caught    an unrestricted key (no bucket list) passes the TooBroad check  (FAIL: the bucket list null: unrestricted, too broad (expected 'CapabilityTooBroad', got 'ConfigInvalid'))
+caught    an empty bucket list is not read as unrestricted  (FAIL: the bucket list empty: read as unrestricted, too broad (expected 'CapabilityTooBroad', got 'ConfigInvali)
+caught    an unknown bucket shape is not refused  (FAIL: buckets is a string: unknown (expected 'CapabilityUnknown', got 'ConfigInvalid'))
+caught    a bucket entry without a name is accepted  (FAIL: a bucket entry without a name: unknown (expected 'CapabilityUnknown', got 'ConfigInvalid'))
+caught    capabilities are read from the old v2 path  (FAIL: the real write key's answer, as captured (expected 'ok', got 'CapabilityUnknown'))
+caught    an empty capability list is accepted  (FAIL: no capabilities: unknown (expected 'CapabilityUnknown', got 'ConfigInvalid'))
+caught    extra capabilities are not refused  (FAIL: the write key's answer presented as the read key: too broad (writeFiles) (expected 'CapabilityTooBroad',)
+caught    a missing required capability is not refused  (FAIL: missing writeFiles (expected 'ConfigInvalid', got 'ok'))
+caught    a 400 from authorize is the generic class again  (FAIL: 400 is the API refusing the request (v2 and v3, MEASURED 2026-12-01), never S3Failed (expected 'ApiRefus)
+caught    check_key classifies with classify_http (the 400 case bypassed)  (FAIL: 400: ApiRefused, never S3Failed (expected 'ApiRefused', got 'S3Failed'))
+caught    check_key asks v2 again  (FAIL: the default is v4, the version that answers (MEASURED 2026-12-01) (expected 'https://api.backblazeb2.com)
+caught    an endpoint without https:// is accepted again (the old bare-host match)  (FAIL: no scheme is refused (the real .env, 2026-12-01: curl would send it over plain http))
+caught    http:// is accepted  (FAIL: http:// is refused)
+caught 17, survived 0, broken 0
+exit=0
