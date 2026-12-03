@@ -15,3 +15,7 @@ CORRECTION 2026-11-25 to the 2026-11-21 entry above (appended; the entry itself 
                       was 2026-11-20 22:53:09 EST (Hyper-V-VmSwitch), not 19:46 (that came from a query filtered to power events).
                       EventLog 6008 records the unexpected shutdown at 2026-11-20 22:49:54 EST; Kernel-Power 41 was logged at the
                       next boot, 2026-11-21 15:47:26 EST.
+2026-11-28 09:00 EST  scheduled slot (FlowDesk-settle-daily). No run.log entry for 11-28: the task did not run. No snapshot. Cause
+                      not investigated (recorded 2026-12-03).
+2026-11-29 09:00 EST  scheduled slot (FlowDesk-settle-daily). No run.log entry for 11-29: the task did not run. No snapshot. Cause
+                      not investigated (recorded 2026-12-03). The 11-30 run (17:54Z, late) is that day's own.

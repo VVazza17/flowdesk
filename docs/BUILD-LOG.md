@@ -4928,3 +4928,43 @@ the two are decided by different status codes; the batch's tests keep a 400 with
 checks cannot silently change a class.
 
 Not a condition for closing IDEA-029 (Kyle named it part of the batch, not a closing item).
+
+### 2026-12-03 — A15 passed (2026-12-02, transcribed); settle snapshots 11-25 to 12-01, 11-28 and 11-29 missed
+
+**A15: `RESULT: OK (write key)`, 2026-12-02 01:28 ET.** Kyle ran `verify-destination.sh` (write mode, write key) on this PC, after the
+`https://` endpoint fix in `.env` and the move to `b2api/v4` (`a2aad83`). **The raw terminal output was not kept.** What follows is
+transcribed from Kyle's run as reviewed in the planning chat, not copied from a saved file:
+
+| Step | Result |
+|---|---|
+| 1. key check | OK |
+| 2. upload | OK |
+| 3. governance lock | OK, retention >= 29 days remaining |
+| 4. plain delete | refused (403) |
+| 5. delete with bypass-governance | refused (403) |
+| 6. same-name upload | the original version survives |
+| 7. hide | allowed; the locked version is retained |
+| 8. bucket usage | 1,916,712 bytes |
+
+Final line: `RESULT: OK (write key)`. **Rule from now on (Kyle, 2026-12-03): every A15 run saves its output to `docs/evidence/`.**
+
+A cross-check from stored numbers, which agrees with step 8: the 00:14 ET catch-up copy (`task_runs` 20653) measured the bucket at
+1,916,568 bytes (one backup); A15's probe added 144 bytes (1,916,712); the 03:00 ET copy (21073) measured 3,849,664 = 1,916,568 +
+1,932,952 (the 03:00 dump) + 144. The `--read` half of A15 (the laptop, read key) is not part of this entry.
+
+**Settle snapshots committed** (`docs/evidence/settle/`, the two-week tail; slot 09:00 ET = 14:00Z daily, `FlowDesk-settle-daily`):
+
+| Slot | Snapshot | Recorded as |
+|---|---|---|
+| 11-25 | `snap-20261125T140009Z.json` | on time |
+| 11-26 | `snap-20261126T232721Z.json` (18:27 ET) | **late**, about 9.5 h |
+| 11-27 | `snap-20261127T140005Z.json` | on time |
+| 11-28 | none | **missed** (`missed.txt`) |
+| 11-29 | none | **missed** (`missed.txt`) |
+| 11-30 | `snap-20261130T175423Z.json` (12:54 ET) | **late**, about 3.9 h |
+| 12-01 | `snap-20261201T140008Z.json` | on time |
+
+A late snapshot is that day's own observation, taken at its own time; per the rule of 2026-11-20 a missed slot is never filled in
+afterwards, and no later snapshot stands in for 11-28 or 11-29. `run.log` has no entry for either day (as on 11-21): the task did not
+run at all. The cause was not investigated (this PC is off or asleep 10 to 13 h most nights, CLAUDE.md; whether it was off for the whole
+days is not known). The tail's comparison across these snapshots, and the D+3 question (addendum 2026-11-18 second), are not done here.
