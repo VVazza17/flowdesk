@@ -19,3 +19,11 @@ CORRECTION 2026-11-25 to the 2026-11-21 entry above (appended; the entry itself 
                       not investigated (recorded 2026-12-03).
 2026-11-29 09:00 EST  scheduled slot (FlowDesk-settle-daily). No run.log entry for 11-29: the task did not run. No snapshot. Cause
                       not investigated (recorded 2026-12-03). The 11-30 run (17:54Z, late) is that day's own.
+2026-12-02 09:00 EST  scheduled slot (FlowDesk-settle-daily). No run.log entry: the task did not run. No snapshot. The PC was asleep
+                      2026-12-02 03:06 to 17:13 EST (Kernel-Power 42; Power-Troubleshooter wake). StartWhenAvailable did not run it
+                      after the wake; why is not known (TaskScheduler/Operational is disabled). Recorded 2026-12-05; the 12-03 entry
+                      in BUILD-LOG did not list this slot.
+2026-12-03 09:00 EST  scheduled slot (FlowDesk-settle-daily), the last one (trigger end boundary 2026-12-03 09:30). No run.log entry: the
+                      task did not run. No snapshot. The PC was asleep 2026-12-03 02:37 to 10:41 EST (Kernel-Power 42;
+                      Power-Troubleshooter wake), so it woke after the end boundary. Get-ScheduledTaskInfo 2026-12-05: LastRunTime
+                      2026-12-01 09:00:01, NumberOfMissedRuns 2. Recorded 2026-12-05.

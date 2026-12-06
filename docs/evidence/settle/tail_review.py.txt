@@ -1,0 +1,167 @@
+"""Settle-tail review (2026-12-05): every bar seen in more than one snapshot of the tail window, field by field.
+
+Measurement script, not repo code (named .txt so no linter picks it up). Reads only the snapshot files; fetches nothing.
+Run from this directory:
+    python tail_review.py.txt > ../2026-12-05-settle-tail-review.txt
+
+Window: the snapshots taken 2026-11-25 to 2026-12-03 (the 12-02 and 12-03 slots have none; missed.txt).
+Settle point S (BUILD-LOG addendum 2026-11-18 second), counted in sessions:
+  15m   09:00 ET on the first session after the bar's session D   (D+1 09:00)
+  1d    09:00 ET on the second session after D                    (D+2 09:00)
+Sessions are the dates that have a daily bar in any snapshot of the window, then weekdays after the last one (no NYSE holiday
+2026-12-01..12-10). A session's close is the end of its last 15m bar where the window has 15m bars for it (this catches the
+2026-11-27 early close at 13:00), else 16:00.
+
+An observation taken before the bar ended (the 11-30 12:54 ET snapshot holds that session's forming bars) is dropped: a forming
+bar is not a revision. For each bar, consecutive kept observations that differ give a change BRACKET (t_prev, t_cur]; the change
+happened at some instant in it and is never known more precisely. Relative to an instant P:
+  after      t_prev >= P            certainly after P
+  straddles  t_prev <  P < t_cur    may be on either side; the snapshots cannot say
+  before     t_cur  <= P            certainly before P
+Fields: price = Open, High, Low, Close; Adj Close is reported on its own line (it moves with distributions, not with trades);
+volume = Volume. Values are compared exactly, as stored in the JSON.
+"""
+
+import glob
+import json
+from collections import defaultdict
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+ET = ZoneInfo("America/New_York")
+WINDOW = ("20261125", "20261204")  # snapshot file stamps, inclusive start, exclusive end
+PRICE = ("Open", "High", "Low", "Close")
+FIELDS = PRICE + ("Adj Close", "Volume")
+GROUPS = {"price (OHLC)": PRICE, "Adj Close": ("Adj Close",), "volume": ("Volume",)}
+
+paths = sorted(p for p in glob.glob("snap-*.json") if WINDOW[0] <= p[5:13] < WINDOW[1])
+snaps = []
+for p in paths:
+    s = json.load(open(p))
+    snaps.append((p, datetime.fromisoformat(s["started_utc"]).astimezone(ET), s["data"]))
+
+# Sessions and closes, from the data.
+days = sorted({datetime.fromisoformat(k).date() for _, _, d in snaps for ivs in d.values() for k in ivs["1d"]})
+x = days[-1]
+while len(days) < 10_000 and x < date(2026, 12, 10):
+    x += timedelta(days=1)
+    if x.weekday() < 5:
+        days.append(x)
+last15 = {}
+for _, _, d in snaps:
+    for ivs in d.values():
+        for k in ivs["15m"]:
+            t = datetime.fromisoformat(k)
+            last15[t.date()] = max(last15.get(t.date(), t), t)
+
+
+def close_of(d):
+    return (last15[d] + timedelta(minutes=15)).astimezone(ET) if d in last15 else datetime.combine(d, time(16), ET)
+
+
+def plus_sessions_0900(d, k):
+    return datetime.combine(days[days.index(d) + k], time(9), ET)
+
+
+def settle(iv, d):
+    return plus_sessions_0900(d, 1 if iv == "15m" else 2)
+
+
+def bar_end(iv, k):
+    t = datetime.fromisoformat(k)
+    return (t + timedelta(minutes=15)).astimezone(ET) if iv == "15m" else close_of(t.date())
+
+
+def h(td):
+    v = td.total_seconds() / 3600
+    return f"{v:+.1f}h"
+
+
+obs = defaultdict(list)  # (sym, iv, k) -> [(t, row, path)]
+dropped_forming = defaultdict(int)
+for p, t, d in snaps:
+    for sym, ivs in d.items():
+        for iv, rows in ivs.items():
+            for k, r in rows.items():
+                if t < bar_end(iv, k):
+                    dropped_forming[iv] += 1
+                    continue
+                obs[(sym, iv, k)].append((t, r, p))
+
+print("Settle-tail review, snapshots 2026-11-25 .. 2026-12-03 (docs/evidence/settle/). Script: settle/tail_review.py.txt")
+print("\nSnapshots in the window (ET start):")
+for p, t, d in snaps:
+    print(f"  {p}  {t:%a %Y-%m-%d %H:%M}  " + ", ".join(f"{s} 15m={len(v['15m'])} 1d={len(v['1d'])}" for s, v in d.items()))
+print(f"\nObservations dropped because the bar was still forming when the snapshot was taken: {dict(dropped_forming)}")
+early = [f"{d} {close_of(d):%H:%M}" for d in days if d in last15 and close_of(d).time() != time(16)]
+print(f"Sessions with a close other than 16:00 (from the 15m bars): {early or 'none'}")
+
+compared = {k: v for k, v in obs.items() if len(v) >= 2}
+per_iv = defaultdict(int)
+for sym, iv, k in compared:
+    per_iv[iv] += 1
+print(f"\nBars compared (two or more completed observations in the window): {len(compared)}  {dict(per_iv)}")
+dist = defaultdict(int)
+for (sym, iv, k), v in compared.items():
+    dist[(iv, len(v))] += 1
+print("  observations per compared bar: " + ", ".join(f"{iv} x{n}: {c}" for (iv, n), c in sorted(dist.items())))
+
+changes = []  # (sym, iv, k, D, t0, t1, field, a, b)
+changed_bars = set()
+for (sym, iv, k), v in compared.items():
+    v.sort(key=lambda o: o[0])
+    D = datetime.fromisoformat(k).date()
+    for (t0, a, _), (t1, b, _) in zip(v, v[1:]):
+        for f in FIELDS:
+            if a.get(f) != b.get(f):
+                changes.append((sym, iv, k, D, t0, t1, f, a.get(f), b.get(f)))
+                changed_bars.add((sym, iv, k))
+
+
+def where(t0, t1, P):
+    return "after" if t0 >= P else ("before" if t1 <= P else "straddles")
+
+
+print(f"\nBars with any field changed between consecutive observations: {len(changed_bars)}")
+print("\nEvery change (bracket ages are relative to the bar's settle point S; D+3 = 09:00 on the third session after D):")
+if not changes:
+    print("  none")
+for sym, iv, k, D, t0, t1, f, a, b in sorted(changes, key=lambda c: (c[1], c[3], c[0], c[2], c[6])):
+    S = settle(iv, D)
+    rel = (b - a) / a if a else float("inf")
+    print(
+        f"  {iv:3} {sym:3} {k[:16]}  S={S:%m-%d %H:%M}  bracket ({h(t0 - S)}, {h(t1 - S)}] vs S: {where(t0, t1, S):9}"
+        f" vs D+3: {where(t0, t1, plus_sessions_0900(D, 3)):9}  {f} {a:,.4f} -> {b:,.4f} ({b - a:+,.4f}, {rel:+.4%})"
+    )
+
+print("\nSummary per interval and field group (a bar counts once per group; changes counted per field per bracket):")
+for iv in ("15m", "1d"):
+    for g, fs in GROUPS.items():
+        bag = defaultdict(list)
+        for sym, civ, k, D, t0, t1, f, a, b in changes:
+            if civ == iv and f in fs:
+                bag[where(t0, t1, settle(iv, D))].append((abs(b - a), abs(b - a) / abs(a) if a else float("inf"), sym, k[:16], f))
+        line = []
+        for w in ("before", "straddles", "after"):
+            recs = bag.get(w, [])
+            line.append(f"{w} {len({(r[2], r[3]) for r in recs})} bars / {len(recs)} changes")
+        print(f"  {iv:3} {g:13}: " + "; ".join(line))
+        if bag.get("after"):
+            ma = max(bag["after"])
+            mr = max(bag["after"], key=lambda r: r[1])
+            print(f"      largest after S: abs {ma[0]:,.4f} ({ma[2]} {ma[3]} {ma[4]}, {ma[1]:.4%}); "
+                  f"rel {mr[1]:.4%} ({mr[2]} {mr[3]} {mr[4]}, abs {mr[0]:,.4f})")
+
+d3 = [c for c in changes if where(c[4], c[5], plus_sessions_0900(c[3], 3)) != "before"]
+print(f"\nChanges not certainly before D+3 09:00: {len(d3)} "
+      f"(after: {sum(where(c[4], c[5], plus_sessions_0900(c[3], 3)) == 'after' for c in d3)}, "
+      f"straddling: {sum(where(c[4], c[5], plus_sessions_0900(c[3], 3)) == 'straddles' for c in d3)})")
+
+# Coverage: how many compared bars had two completed looks at or after S, and at or after D+3 09:00 (what could have shown it).
+for label, P in (("S", settle), ("D+3 09:00", lambda iv, D: plus_sessions_0900(D, 3))):
+    cov = defaultdict(int)
+    for (sym, iv, k), v in compared.items():
+        p = P(iv, datetime.fromisoformat(k).date())
+        if sum(1 for o in v if o[0] >= p) >= 2:
+            cov[iv] += 1
+    print(f"Compared bars with two or more looks at or after {label} (only these could show a change certainly after it): {dict(cov)}")

@@ -1,0 +1,57 @@
+Settle-tail review, snapshots 2026-11-25 .. 2026-12-03 (docs/evidence/settle/). Script: settle/tail_review.py.txt
+
+Snapshots in the window (ET start):
+  snap-20261125T140009Z.json  Wed 2026-11-25 09:00  SPY 15m=130 1d=65, QQQ 15m=130 1d=65, XLK 15m=130 1d=65
+  snap-20261126T232721Z.json  Thu 2026-11-26 18:27  SPY 15m=130 1d=65, QQQ 15m=130 1d=65, XLK 15m=130 1d=65
+  snap-20261127T140005Z.json  Fri 2026-11-27 09:00  SPY 15m=130 1d=65, QQQ 15m=130 1d=65, XLK 15m=130 1d=65
+  snap-20261130T175423Z.json  Mon 2026-11-30 12:54  SPY 15m=106 1d=64, QQQ 15m=106 1d=64, XLK 15m=106 1d=64
+  snap-20261201T140008Z.json  Tue 2026-12-01 09:00  SPY 15m=118 1d=63, QQQ 15m=118 1d=63, XLK 15m=118 1d=63
+
+Observations dropped because the bar was still forming when the snapshot was taken: {'15m': 3, '1d': 3}
+Sessions with a close other than 16:00 (from the 15m bars): ['2026-11-27 13:00']
+
+Bars compared (two or more completed observations in the window): 669  {'15m': 471, '1d': 198}
+  observations per compared bar: 15m x2: 81, 15m x3: 156, 15m x4: 78, 15m x5: 156, 1d x2: 3, 1d x3: 9, 1d x4: 6, 1d x5: 180
+
+Bars with any field changed between consecutive observations: 23
+
+Every change (bracket ages are relative to the bar's settle point S; D+3 = 09:00 on the third session after D):
+  15m QQQ 2026-11-30 10:00  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 10,986,089.0000 -> 1,810,912.0000 (-9,175,177.0000, -83.5163%)
+  15m QQQ 2026-11-30 10:15  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 41,624,822.0000 -> 1,395,554.0000 (-40,229,268.0000, -96.6473%)
+  15m QQQ 2026-11-30 10:30  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 36,533,239.0000 -> 1,464,678.0000 (-35,068,561.0000, -95.9908%)
+  15m QQQ 2026-11-30 10:45  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 14,303,751.0000 -> 1,467,469.0000 (-12,836,282.0000, -89.7407%)
+  15m QQQ 2026-11-30 11:00  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 30,015,566.0000 -> 1,441,757.0000 (-28,573,809.0000, -95.1966%)
+  15m QQQ 2026-11-30 11:15  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 50,163,749.0000 -> 1,865,285.0000 (-48,298,464.0000, -96.2816%)
+  15m QQQ 2026-11-30 11:30  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 74,035,839.0000 -> 1,732,112.0000 (-72,303,727.0000, -97.6604%)
+  15m QQQ 2026-11-30 11:45  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 39,060,675.0000 -> 848,052.0000 (-38,212,623.0000, -97.8289%)
+  15m QQQ 2026-11-30 12:00  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 40,831,358.0000 -> 866,582.0000 (-39,964,776.0000, -97.8777%)
+  15m QQQ 2026-11-30 12:15  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 1,203,351.0000 -> 1,203,075.0000 (-276.0000, -0.0229%)
+  15m QQQ 2026-11-30 12:30  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 45,074,730.0000 -> 758,843.0000 (-44,315,887.0000, -98.3165%)
+  15m SPY 2026-11-30 10:00  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 1,355,779.0000 -> 1,355,768.0000 (-11.0000, -0.0008%)
+  15m SPY 2026-11-30 10:30  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 10,126,835.0000 -> 1,286,054.0000 (-8,840,781.0000, -87.3005%)
+  15m SPY 2026-11-30 11:00  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 11,618,877.0000 -> 947,274.0000 (-10,671,603.0000, -91.8471%)
+  15m SPY 2026-11-30 11:15  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 13,531,944.0000 -> 1,479,480.0000 (-12,052,464.0000, -89.0668%)
+  15m SPY 2026-11-30 11:30  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 990,825.0000 -> 990,747.0000 (-78.0000, -0.0079%)
+  15m SPY 2026-11-30 12:15  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 911,189.0000 -> 911,168.0000 (-21.0000, -0.0023%)
+  15m SPY 2026-11-30 12:30  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Adj Close 732.8900 -> 732.9100 (+0.0200, +0.0027%)
+  15m SPY 2026-11-30 12:30  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Close 732.8900 -> 732.9100 (+0.0200, +0.0027%)
+  15m SPY 2026-11-30 12:30  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 813,584.0000 -> 885,938.0000 (+72,354.0000, +8.8932%)
+  15m XLK 2026-11-30 10:15  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 334,420.0000 -> 334,208.0000 (-212.0000, -0.0634%)
+  15m XLK 2026-11-30 10:45  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 222,017.0000 -> 221,788.0000 (-229.0000, -0.1031%)
+  15m XLK 2026-11-30 12:30  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Adj Close 162.7850 -> 162.7800 (-0.0050, -0.0031%)
+  15m XLK 2026-11-30 12:30  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Close 162.7850 -> 162.7800 (-0.0050, -0.0031%)
+  15m XLK 2026-11-30 12:30  S=12-01 09:00  bracket (-20.1h, +0.0h] vs S: straddles vs D+3: before     Volume 136,845.0000 -> 159,047.0000 (+22,202.0000, +16.2242%)
+  1d  QQQ 2026-11-24 00:00  S=11-27 09:00  bracket (-48.0h, -14.5h] vs S: before    vs D+3: before     Volume 57,091,400.0000 -> 57,682,100.0000 (+590,700.0000, +1.0347%)
+  1d  SPY 2026-11-24 00:00  S=11-27 09:00  bracket (-48.0h, -14.5h] vs S: before    vs D+3: before     Volume 64,228,000.0000 -> 64,343,200.0000 (+115,200.0000, +0.1794%)
+
+Summary per interval and field group (a bar counts once per group; changes counted per field per bracket):
+  15m price (OHLC) : before 0 bars / 0 changes; straddles 2 bars / 2 changes; after 0 bars / 0 changes
+  15m Adj Close    : before 0 bars / 0 changes; straddles 2 bars / 2 changes; after 0 bars / 0 changes
+  15m volume       : before 0 bars / 0 changes; straddles 21 bars / 21 changes; after 0 bars / 0 changes
+  1d  price (OHLC) : before 0 bars / 0 changes; straddles 0 bars / 0 changes; after 0 bars / 0 changes
+  1d  Adj Close    : before 0 bars / 0 changes; straddles 0 bars / 0 changes; after 0 bars / 0 changes
+  1d  volume       : before 2 bars / 2 changes; straddles 0 bars / 0 changes; after 0 bars / 0 changes
+
+Changes not certainly before D+3 09:00: 0 (after: 0, straddling: 0)
+Compared bars with two or more looks at or after S (only these could show a change certainly after it): {'15m': 432, '1d': 195}
+Compared bars with two or more looks at or after D+3 09:00 (only these could show a change certainly after it): {'15m': 312, '1d': 192}

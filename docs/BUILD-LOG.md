@@ -4968,3 +4968,52 @@ A late snapshot is that day's own observation, taken at its own time; per the ru
 afterwards, and no later snapshot stands in for 11-28 or 11-29. `run.log` has no entry for either day (as on 11-21): the task did not
 run at all. The cause was not investigated (this PC is off or asleep 10 to 13 h most nights, CLAUDE.md; whether it was off for the whole
 days is not known). The tail's comparison across these snapshots, and the D+3 question (addendum 2026-11-18 second), are not done here.
+
+### 2026-12-05 — Settle tail reviewed (snapshots 11-25 to 12-03): no change certainly after S, none at D+3 or later. Slots 12-02 and 12-03 missed. Startup-ordering defect logged
+
+**Read-only review.** Nothing was fetched, and no code or policy changed. Output: `docs/evidence/2026-12-05-settle-tail-review.txt`.
+Script: `docs/evidence/settle/tail_review.py.txt`. It reads only the snapshot files.
+
+**Slots.** 12-03 09:00 is recorded as **missed**: no run.log entry, and the PC was asleep 02:37 to 10:41 EST, past the trigger's 09:30 end
+boundary. **12-02 09:00 was also missed and had not been recorded** (the 12-03 entry above covers 11-25 to 12-01). The PC was asleep 03:06
+to 17:13 EST, and StartWhenAvailable did not run the task after the wake. Both slots are now in `missed.txt`. The scheduled task reports
+`NumberOfMissedRuns` 2. **The tail window (11-19 to 12-03) is over.** Its five snapshots are 11-25, 11-26 (late), 11-27, 11-30 (late,
+12:54 ET, in session) and 12-01.
+
+**Result** (MEASURED 2026-12-05 from those five snapshots; SPY, QQQ, XLK; S = 15m D+1 09:00, daily D+2 09:00, counted in sessions;
+the 11-27 early close is taken from the 15m bars):
+- **669 bars compared** (471 15m, 198 daily), each with two or more completed observations. Six observations of bars still forming
+  at 11-30 12:54 were dropped.
+- **23 bars changed.** None changed certainly after S, and none certainly before it except two daily bars. Changes by field:
+  - 15m: 21 bars changed volume and 2 changed price (Close, and Adj Close with it). All 21 are 11-30 bars. The change lies between
+    the in-session look (11-30 12:54, S-20.1 h) and the 12-01 09:00:06 look, which is **6.8 s after S**. So it straddles S by rule,
+    though in practice it came before S.
+  - Daily: 2 bars changed volume (11-24 QQQ +1.03 %, SPY +0.18 %), certainly before S. **Daily OHLC and Adj Close did not change.**
+- **Largest change after S: none observed.** The largest change straddling S is QQQ 15m 11-30 11:30 volume, 74,035,839 to 1,732,112
+  (-72,303,727, -97.66 %). The largest relative change is QQQ 12:30 (-98.32 %). The largest price change is SPY 12:30 Close, 732.89 to
+  732.91 (+0.0027 %), with XLK 12:30 at -0.0031 %. **New observation, not a decision:** completed 15m bars seen in session carried
+  volume far above their next-morning value. Ten of the 11 QQQ bars that changed were 6 to 59 times higher, and three SPY bars were
+  8 to 12 times higher. The rest moved by under 0.11 %, except the bar that had just closed (12:30, which ended 9 minutes before the
+  look): it went up 9 % (SPY) and 16 % (XLK).
+- **D+3 or later: no change**, neither certainly after D+3 09:00 nor straddling it. Coverage: 312 15m and 192 daily compared bars had
+  two or more looks at or after D+3 09:00. Only these could have shown such a change.
+
+**Limits.** The window has three symbols and five snapshots, with gaps of up to three days between looks (11-28, 11-29, 12-02 and 12-03
+missed). A change that came and went between two looks is invisible. The earlier snapshots (11-16 to 11-24) are outside this review's
+window. **No revision policy is proposed here** (Kyle, 2026-12-05). The D+3 question of the 2026-11-18 (second) addendum now has this
+evidence and waits for Kyle.
+
+**Startup-ordering defect, logged for the post-Part-A fix batch. NOT BUILT, fix not decided.** When the stack starts, the backup
+container's catch-up runs before Postgres accepts connections. `task_start` fails, and `run-copy.sh` / `run-backup.sh` log
+`*_bookkeeping_failed` and exit `EX_TRANSIENT`. The loop retries in 900 s. **The failed attempt leaves no `task_runs` row, so it shows
+only in the container log**, and `/health/data` never sees it. The backup service has no `depends_on` on purpose (`docker-compose.yml`,
+the comment above `backup:`). That comment calls Postgres being down "a failed attempt that is retried", but the attempt is never
+recorded. Occurrences (MEASURED 2026-12-05 from `docker logs flowdesk-backup-1` and `task_runs`):
+
+| Start (UTC) | Attempt | Retry that wrote a row |
+|---|---|---|
+| 2026-12-03 06:14:07 | copy | 06:29:33, `task_runs` 21127, uploaded 0 |
+| 2026-12-05 02:31:01 | backup and copy | 02:46:20, rows 23566 / 23567 |
+| 2026-12-05 20:04:56 | copy | 20:20:00, row 23817, uploaded 0 |
+
+Nothing paged and no backup was lost: each retry succeeded 15 minutes later.
