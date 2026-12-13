@@ -398,6 +398,21 @@ elaboration is the most comfortable way to avoid execution.*
     Bash tool's own shell** (MEASURED 2026-11-18: `set -euo pipefail; false; echo x` prints x), and bash also ignores it inside an `&&`
     list. Never judge a gate by piped output.
 
+## Review rhythm
+
+Spec-driven slices (Kyle, 2026-12-13):
+1) Each slice has a spec in docs/specs/. Write a plan against it and STOP once for review.
+2) Once approved, build end to end. Don't stop for routine steps.
+3) Acceptance criteria in a spec are FROZEN. If one is wrong or impossible, stop and flag.
+4) Decide and do without asking (report afterwards): dependency/CVE bumps in lock files,
+   doc fixes, logging defects, test fixes within scope, re-running flaky gates.
+5) Stop and ask only for: anything irreversible, data-deleting, credential, money or
+   external-account related; any ADR or policy change; any falsified measurement;
+   anything touching B2, keys or .env; deploying to the running stack.
+6) Final report: what was built; criteria checklist with evidence; DEVIATIONS (or
+   'none'); gate + mutation + CI results; commits; commands Kyle must run. A report
+   without a deviations section is incomplete.
+
 ## Shared Docker host (Kyle, 2026-11-20)
 
 Other projects' containers run on this machine alongside FlowDesk's (e.g. `research-scout-*`, `expense-tracker-*`).
@@ -492,6 +507,7 @@ docs/
   BACKUP.md            # restore runbook, the version trap, why plain pg_restore is forbidden
   HEARTBEAT.md         # external monitor setup, the alert drill, where it is armed, swapping provider
   RUNBOOK-IMAGE-CVE.md # the CI image scan goes red: re-pin the base or upgrade one package; never a threshold or ignore change
+  specs/               # one spec per slice (Review rhythm); its acceptance criteria are FROZEN
 spikes/                # M0 proof scripts + evidence JSON (historical — do not modify)
 tests/
   fixtures/            # oracle/golden test data (premium_oracle.json)
