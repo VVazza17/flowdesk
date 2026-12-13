@@ -1,0 +1,11 @@
+alembic 0015
+hypertables bars_daily,bars_intraday
+insert_only_triggers 30
+symbols 24
+provider_mappings 24
+trading_sessions_to_cutoff 5936
+macro_metrics 57103 e774a62ca5fd45eb5ec8680bb3cf6384
+bars_daily 12000 76d3deed2ce1810b08ccb5b9324c135d
+bars_intraday 26832 1aed59be2dc51808822c3230e7fe423e
+splits 5 1408d4dd18636b05a9d44fac70fd1370
+distributions 119 09f624c8b948264dab16f56721a90a48

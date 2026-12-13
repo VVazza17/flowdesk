@@ -1,0 +1,12 @@
+time="2026-12-12T21:16:43-05:00" level=warning msg="project has been loaded without an explicit name from a symlink. Using name \"flowdesk\""
+ Container flowdesk-backup-run-ad4e2d044c58 Creating 
+ Container flowdesk-backup-run-ad4e2d044c58 Created 
+== read key, bucket <bucket>
+-- 1. what the key may do
+        bucket=<bucket> capabilities=listBuckets readFileRetentions listFiles readFiles listAllBucketNames
+  OK    exactly the read capabilities, restricted to <bucket>
+-- 2. the newest backup downloads
+  OK    downloaded flowdesk_20261210T152502Z.tar.age (2051768 bytes, the listed size)
+-- 3. the read key cannot write
+  OK    an upload is refused (403)
+RESULT: OK (read key)

@@ -5017,3 +5017,39 @@ recorded. Occurrences (MEASURED 2026-12-05 from `docker logs flowdesk-backup-1` 
 | 2026-12-05 20:04:56 | copy | 20:20:00, row 23817, uploaded 0 |
 
 Nothing paged and no backup was lost: each retry succeeded 15 minutes later.
+
+
+### 2026-12-12 — Part C on the laptop: read-key probe OK, restore from B2 OK, laptop fingerprint taken. Desktop fingerprint PENDING. The age key was not in Bitwarden until today. Five items for the post-Part-A batch, NOT BUILT
+
+**Part C, 2026-12-12, laptop `Wazza`** (Kyle ran every step; transcribed):
+- **Read-key probe: `RESULT: OK (read key)`, exit 0** (`docs/evidence/2026-12-12-verify-destination-read.txt`; the bucket name is
+  replaced with `<bucket>`, since it appears in no tracked file). Exactly the read capabilities, restricted to the bucket; the newest
+  backup downloads at its listed size; an upload is refused (403).
+- **Restore: `flowdesk_20261210T152502Z.tar.age` from B2 into `flowdesk_drill`, OK** (TimescaleDB 2.31.0, alembic 0015).
+- **The age key** was checked against the public key on line 8 of `infra/backup/recipients.txt` by a round trip through Bitwarden.
+- **Laptop fingerprint at cutoff `2026-12-10T15:25:02Z`** (`docs/evidence/2026-12-12-fingerprint-laptop.txt`). The cutoff is the backup's
+  **name stamp**, not the manifest's `created_utc`; see item (c) below.
+- **The desktop fingerprint is still PENDING.** Part C step 6 is open until it is taken at the same cutoff and the two match; IDEA-029 does
+  not close before that.
+
+**The age private key was not in Bitwarden until 2026-12-12.** A13 step 2 says to put the key file in the password manager and then
+delete it from the laptop's disk. That did not happen: until today the only copy was a file left on the laptop, so losing the laptop
+would have made every backup unreadable. It is now saved in Bitwarden and verified (the round trip above), and both key files on the
+laptop are deleted.
+
+**Logged for the post-Part-A batch. NOT BUILT, each fix still to be decided:**
+- **(a) `docker compose run backup` with no command starts the backup scheduler.** That happened on the laptop today. Its copy was refused as
+  `CapabilityTooBroad` and nothing was uploaded. **The laptop should not be able to start the scheduler.** Why the refusal named a key
+  that is too broad is ASSUMED, not checked: probably the read key, which the shell still exported as `B2_KEY_ID` from the probe step and
+  compose passed in through `B2_KEY_ID: ${B2_KEY_ID:-}`. Whether a local dump was also made on the laptop, and whether anything was posted
+  to a ping URL, were not checked. After the run, no FlowDesk backup container was left on the laptop (`docker ps -a`, 2026-12-12).
+- **(b) BACKUP.md needs Git Bash forms of its commands.** Container paths need `MSYS_NO_PATHCONV=1`, and long command lines can be cut
+  when pasted.
+- **(c) Part C step 6 should use the name-stamp cutoff, not `created_utc`.** `run-backup.sh` takes the name stamp before `pg_dump` starts
+  and writes `created_utc` after it ends, so a row stored during the dump would count on the desktop and be missing from the restore. The
+  manifest is also unreadable at step 6: it is inside the encrypted file, which the desktop cannot open, and `restore-backup.sh` deletes
+  its work directory on exit. `drill-fingerprint.sql`'s header already describes the name stamp ("taken just before pg_dump starts").
+- **(d) `drill-fingerprint.sql`'s header has the laptop and the PC swapped.** The live database is on the PC; the restored one is on the
+  laptop.
+- **(e) Optional:** set an explicit compose project name to silence the warning "project has been loaded without an explicit name from a
+  symlink" (first line of the probe's evidence file).
