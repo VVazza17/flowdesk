@@ -68,6 +68,53 @@ SUITES: dict[str, tuple[str, list[Mutation]]] = {
     "b2-backup": (
         "tests/test_backup_health.py",
         [
+            # The backup fix batch (2026-12-13): migration 0016's two counts.
+            Mutation(
+                "lifecycle_hidden is read from the backup's row",
+                HEALTH,
+                '"lifecycle_hidden": latest_copy.get("output_count"),',
+                '"lifecycle_hidden": (by_name.get(BACKUP) or {}).get("output_count"),',
+                "lifecycle_hidden_is_the_copys",
+            ),
+            Mutation(
+                "bookkeeping_misses are read from one step for both",
+                HEALTH,
+                '| {"bookkeeping_misses": (by_name.get(name) or {}).get("bookkeeping_misses")}',
+                '| {"bookkeeping_misses": (by_name.get(BACKUP) or {}).get("bookkeeping_misses")}',
+                "bookkeeping_misses_are_each",
+            ),
+            Mutation(
+                "the probe drops the count",
+                PROBES,
+                '"output_count": r.output_count,',
+                '"output_count": None,',
+                "newest_rows_counts",
+                "tests/test_backup_counts_db.py",
+            ),
+            Mutation(
+                "the probe drops the misses",
+                PROBES,
+                '"bookkeeping_misses": r.bookkeeping_misses,',
+                '"bookkeeping_misses": None,',
+                "newest_rows_counts",
+                "tests/test_backup_counts_db.py",
+            ),
+            Mutation(
+                "the probe reads each task's OLDEST row",
+                PROBES,
+                ".order_by(TaskRun.task_name, TaskRun.started_at.desc())",
+                ".order_by(TaskRun.task_name, TaskRun.started_at.asc())",
+                "newest_rows_counts",
+                "tests/test_backup_counts_db.py",
+            ),
+            Mutation(
+                "0016's downgrade leaves a column behind",
+                "alembic/versions/0016_task_runs_counts.py",
+                '    op.drop_column("task_runs", "output_count")\n',
+                "",
+                "downgrades_to_0015",
+                "tests/test_backup_counts_db.py",
+            ),
             Mutation(
                 "the copy's fields come from the backup's row",
                 HEALTH,

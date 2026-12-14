@@ -170,14 +170,21 @@ services:
 
   # Scheduled, encrypted backups with an off-box copy (M2 slice 2, IDEA-029). A container, like the
   # heartbeat sender, so that what it does is recorded in task_runs and visible on /health/data: a host
-  # scheduler would be a second system none of our machinery sees. No ports, no profile, no depends_on
-  # (Postgres being down is a failed attempt that is retried, not a reason to refuse to start).
+  # scheduler would be a second system none of our machinery sees. No ports, no profile.
+  # depends_on postgres healthy (backup fix batch, 2026-12-13): a scheduled run that starts before Postgres answers
+  # cannot write its task_runs row, and three such catch-ups were lost (MEASURED 2026-12-03 and 12-05, BUILD-LOG
+  # 2026-12-05). Compose honours depends_on on `up`; Docker's own restart after a reboot or a Docker Desktop start
+  # does NOT, so the scripts also wait for Postgres themselves (lib.sh wait_for_postgres, BACKUP_PG_WAIT_SECONDS)
+  # and exit 73 if it never answers; the third 73 in a row pages (BookkeepingFailed).
   # What it needs from you, all in .env and all outside git: docs/BACKUP.md.
   backup:
     build:
       context: ./infra/backup
       args:
         POSTGRES_IMAGE: *postgres-image
+    depends_on:
+      postgres:
+        condition: service_healthy
     environment:
       PGHOST: postgres
       PGUSER: ${POSTGRES_USER:?set in .env}
@@ -186,6 +193,12 @@ services:
       POSTGRES_IMAGE: *postgres-image
       TZ: ${BACKUP_TZ:-America/New_York}
       BACKUP_AT: ${BACKUP_AT:-03:00}
+      # Opt-in, per machine (Kyle, 2026-12-13): the scheduler runs only where THIS machine's .env says
+      # BACKUP_SCHEDULER_ENABLED=true. Anything else (blank, false, TRUE, 1) writes one skipped row and idles, so a
+      # `docker compose run backup` on the laptop never starts a second scheduler against the same bucket.
+      BACKUP_SCHEDULER_ENABLED: ${BACKUP_SCHEDULER_ENABLED:-false}
+      # How long a run waits for Postgres to answer before giving up with exit 73 (seconds).
+      BACKUP_PG_WAIT_SECONDS: ${BACKUP_PG_WAIT_SECONDS:-300}
       BACKUP_RETRY_MINUTES: ${BACKUP_RETRY_MINUTES:-15}
       # DECISION: two caps, split by whether a retry can help (lib.sh, exit_code_for_class). A destination that
       # cannot be reached is retried within 30 minutes: a laptop that leaves home for the workday burns through a

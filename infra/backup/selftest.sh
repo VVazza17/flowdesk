@@ -134,14 +134,14 @@ echo "-- reading a version listing (ListObjectVersions, the stand-in's shape)"
 x=$(mktemp)
 cat > "$x" << 'XML'
 <?xml version="1.0" encoding="UTF-8"?>
-<ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>true</IsTruncated><Name>fdbk</Name><NextKeyMarker>flowdesk/b.tar.age</NextKeyMarker><NextVersionIdMarker>v9</NextVersionIdMarker><Version><ETag>&#34;x&#34;</ETag><IsLatest>true</IsLatest><Key>flowdesk/a.tar.age</Key><Size>600</Size><VersionId>v2</VersionId></Version><Version><IsLatest>false</IsLatest><Key>flowdesk/a.tar.age</Key><Size>500</Size><VersionId>v1</VersionId></Version><DeleteMarker><IsLatest>true</IsLatest><Key>flowdesk/b.tar.age</Key><VersionId>v9</VersionId></DeleteMarker><Version><IsLatest>false</IsLatest><Key>flowdesk/b.tar.age</Key><Size>70</Size><VersionId>v8</VersionId></Version><DeleteMarker><Key>probe/p.probe</Key><VersionId>v7</VersionId><IsLatest>true</IsLatest></DeleteMarker></ListVersionsResult>
+<ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>true</IsTruncated><Name>fdbk</Name><NextKeyMarker>flowdesk/b.tar.age</NextKeyMarker><NextVersionIdMarker>v9</NextVersionIdMarker><Version><ETag>&#34;x&#34;</ETag><IsLatest>true</IsLatest><Key>flowdesk/a.tar.age</Key><Size>600</Size><VersionId>v2</VersionId></Version><Version><IsLatest>false</IsLatest><Key>flowdesk/a.tar.age</Key><Size>500</Size><VersionId>v1</VersionId></Version><DeleteMarker><IsLatest>true</IsLatest><Key>flowdesk/b.tar.age</Key><LastModified>2026-12-20T03:10:00.000Z</LastModified><VersionId>v9</VersionId></DeleteMarker><Version><IsLatest>false</IsLatest><Key>flowdesk/b.tar.age</Key><Size>70</Size><VersionId>v8</VersionId></Version><DeleteMarker><Key>probe/p.probe</Key><VersionId>v7</VersionId><IsLatest>true</IsLatest></DeleteMarker></ListVersionsResult>
 XML
 p=$(parse_versions "$x")
 check "every version, in order" "V flowdesk/a.tar.age 600 v2 true
 V flowdesk/a.tar.age 500 v1 false
 V flowdesk/b.tar.age 70 v8 false" "$(printf '%s\n' "$p" | grep '^V ')"
-check "delete markers" "D flowdesk/b.tar.age v9 true
-D probe/p.probe v7 true" "$(printf '%s\n' "$p" | grep '^D ')"
+check "delete markers, with their time when the listing gives one" "D flowdesk/b.tar.age v9 true 2026-12-20T03:10:00.000Z
+D probe/p.probe v7 true -" "$(printf '%s\n' "$p" | grep '^D ')"
 check "the paging line" "T true flowdesk/b.tar.age v9" "$(printf '%s\n' "$p" | grep '^T ')"
 check "bytes count EVERY version, hidden ones included" 1170 "$(printf '%s\n' "$p" | bucket_bytes)"
 check "a delete marker under the backup prefix is found" flowdesk/b.tar.age "$(printf '%s\n' "$p" | delete_markers flowdesk/)"
@@ -240,9 +240,115 @@ printf '{"code":"bad_request","message":"not supported on API version number 4",
 check "400: ApiRefused, never S3Failed" ApiRefused "$(B2_AUTHORIZE_URL= check_key fixture-bucket write)"
 printf 401 > "$cu/code"
 check "401: AuthRefused" AuthRefused "$(B2_AUTHORIZE_URL= check_key fixture-bucket write)"
+cp "$(dirname "$FIXTURE")/b2-cap-authorize-403.json" "$cu/body"; printf 403 > "$cu/code"
+check "403 with the documented cap body: CapExceeded (check_key reads the body)" CapExceeded "$(B2_AUTHORIZE_URL= check_key fixture-bucket write)"
 unset -f curl
 unset S3_KEY_ID S3_SECRET
 rm -rf "$cu"
+
+echo "-- B2's spending cap: CapExceeded from the body, on every path (fixtures: infra/backup/fixtures/README.md)"
+FX=$(dirname "$FIXTURE")
+check "authorize 403 with the documented cap body (documented, not captured)" CapExceeded "$(classify_authorize 403 "$FX/b2-cap-authorize-403.json")"
+check "authorize 401 with the documented cap body" CapExceeded "$(classify_authorize 401 "$FX/b2-cap-authorize-403.json")"
+check "authorize 403 with no body: still the key, and it pages" AuthRefused "$(classify_authorize 403)"
+nb=$(mktemp)
+printf '{"code":"unauthorized","message":"","status":403}' > "$nb"
+check "authorize 403 with a body that names no cap: AuthRefused, pages" AuthRefused "$(classify_authorize 403 "$nb")"
+rm -f "$nb"
+check "authorize 400 with a cap body stays ApiRefused (the status decides first)" ApiRefused "$(classify_authorize 400 "$FX/b2-cap-authorize-403.json")"
+check "authorize 503 with a cap body stays transient (only a refusal is read)" Unreachable "$(classify_authorize 503 "$FX/b2-cap-authorize-403.json")"
+check "S3 403 with the cap body (ASSUMED: neither documented nor captured)" CapExceeded "$(classify_s3 403 "$FX/b2-cap-s3-403.xml")"
+check "S3 403 refusing with no cap words: AuthRefused, pages" AuthRefused "$(classify_s3 403 "$FX/b2-refused-s3-403.xml")"
+check "S3 500 with the cap body: transient" Unreachable "$(classify_s3 500 "$FX/b2-cap-s3-403.xml")"
+check "S3 404 with the cap body: configuration" ConfigInvalid "$(classify_s3 404 "$FX/b2-cap-s3-403.xml")"
+check "S3 200: ok" ok "$(classify_s3 200 "$FX/b2-cap-s3-403.xml")"
+nb=$(mktemp)
+printf '{"code":"download_cap_exceeded","status":403}' > "$nb"
+check "a body with only a documented cap code (download_cap_exceeded): CapExceeded" CapExceeded "$(classify_s3 403 "$nb")"
+printf '<Error><Code>AccessDenied</Code><Message>Usage Cap Exceeded</Message></Error>' > "$nb"
+check "the cap words in another case (ASSUMED wording): CapExceeded" CapExceeded "$(classify_s3 403 "$nb")"
+rm -f "$nb"
+s3_request() { cp "$FX/b2-cap-s3-403.xml" "$3"; echo 403; }
+lv=$(mktemp)
+check "the listing reads the body: a capped listing is CapExceeded" CapExceeded "$(list_all_versions fdbk flowdesk/ "$lv")"
+s3_request() { cp "$FX/b2-refused-s3-403.xml" "$3"; echo 403; }
+check "a refused listing without cap words: AuthRefused" AuthRefused "$(list_all_versions fdbk flowdesk/ "$lv")"
+unset -f s3_request
+rm -f "$lv"
+check "rclone 403 with the cap text (ASSUMED: neither documented nor captured)" CapExceeded "$(classify_rclone 1 "$FX/b2-cap-rclone-403.txt")"
+check "rclone 403 without it: AuthRefused, pages" AuthRefused "$(rcl 1 'operation error S3: PutObject, https response error StatusCode: 403, RequestID: X, api error AccessDenied: Access Denied')"
+check "rclone: cap words without a refusal are not a cap (a dial error)" Unreachable "$(rcl 1 'dial tcp: lookup host: no such host (cap exceeded?)')"
+for c in CapExceeded AuthRefused; do check "$c pages (76): a wrong cap guess can only mislabel, never silence" 76 "$(exit_code_for_class $c)"; done
+
+echo "-- delete markers: B2's lifecycle hide or tampering, judged by the marker's OWN time (amendment 2026-12-13)"
+st=flowdesk_20261101T030000Z.tar.age
+se=$(date -u -d '2026-11-01 03:00:00' +%s)
+iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%S.000Z; }
+check "the strict stamp" "$se" "$(strict_stamp_epoch "$st")"
+check "a retry name is the same backup" "$se" "$(strict_stamp_epoch flowdesk_20261101T030000Z.r2.tar.age)"
+fails "another database's name" strict_stamp_epoch other_20261101T030000Z.tar.age
+fails "a month 13" strict_stamp_epoch flowdesk_20261301T030000Z.tar.age
+fails "a 31 November (date would roll it to 1 December)" strict_stamp_epoch flowdesk_20261131T030000Z.tar.age
+fails "a 25th hour" strict_stamp_epoch flowdesk_20261101T250000Z.tar.age
+fails "no Z" strict_stamp_epoch flowdesk_20261101T030000.tar.age
+fails "a sub-folder" strict_stamp_epoch x/flowdesk_20261101T030000Z.tar.age
+fails "a partial" strict_stamp_epoch flowdesk_20261101T030000Z.tar.age.partial
+check "an S3 time" "$se" "$(s3_time_epoch 2026-11-01T03:00:00.000Z)"
+check "an S3 time without milliseconds" "$se" "$(s3_time_epoch 2026-11-01T03:00:00Z)"
+fails "no time" s3_time_epoch -
+D30=$((30 * 86400))
+check "hidden at 29d23h59m: Tampered" Tampered "$(judge_marker flowdesk/ "flowdesk/$st" "$(iso $((se + D30 - 60)))")"
+check "hidden at 30d00h00m: lifecycle_hidden" lifecycle_hidden "$(judge_marker flowdesk/ "flowdesk/$st" "$(iso $((se + D30)))")"
+check "hidden at 31d: lifecycle_hidden" lifecycle_hidden "$(judge_marker flowdesk/ "flowdesk/$st" "$(iso $((se + D30 + 86400)))")"
+check "a malformed name hidden at 40d: Tampered" Tampered "$(judge_marker flowdesk/ flowdesk/flowdesk_20261131T030000Z.tar.age "$(iso $((se + 40 * 86400)))")"
+check "a foreign name hidden at 40d: Tampered" Tampered "$(judge_marker flowdesk/ flowdesk/notes.txt "$(iso $((se + 40 * 86400)))")"
+check "a marker with no time: Tampered" Tampered "$(judge_marker flowdesk/ "flowdesk/$st" -)"
+check "a marker made BEFORE the upload stamp: Tampered" Tampered "$(judge_marker flowdesk/ "flowdesk/$st" "$(iso $((se - 86400)))")"
+# The reviewer's case: made at age 5d, looked at when the stamp is 40d old. Judged by now it would be a lifecycle hide.
+now_s=$(date -u +%s)
+old=$((now_s - 40 * 86400))
+oldname=flowdesk_$(date -u -d "@$old" +%Y%m%dT%H%M%SZ).tar.age
+check "hidden at age 5d, checked at 40d: still Tampered (the marker's time, never now)" Tampered \
+  "$(judge_marker flowdesk/ "flowdesk/$oldname" "$(iso $((old + 5 * 86400)))")"
+young=flowdesk_20261120T030000Z.tar.age
+ye=$(date -u -d '2026-11-20 03:00:00' +%s)
+L1="D flowdesk/$st v1 true $(iso $((se + 31 * 86400)))"
+L2="D flowdesk/$young v2 true $(iso $((ye + 2 * 86400)))"
+# Rule 9: a second key whose marker would WIN either way a lookup could go wrong (the other key's age, either order).
+check "two keys, the lifecycle hide first" "lifecycle_hidden 1 tampered 1" "$(printf '%s\n%s\n' "$L1" "$L2" | classify_markers flowdesk/)"
+check "two keys, the early hide first" "lifecycle_hidden 1 tampered 1" "$(printf '%s\n%s\n' "$L2" "$L1" | classify_markers flowdesk/)"
+check "one key with a lifecycle hide AND an early one: tampered, not hidden" "lifecycle_hidden 0 tampered 1" \
+  "$(printf '%s\n%s\n' "$L1" "D flowdesk/$st v3 false $(iso $((se + 86400)))" | classify_markers flowdesk/)"
+L3="D flowdesk/$young v4 false $(iso $((ye + 86400)))"
+check "the same key hidden early twice counts one tampered key" "lifecycle_hidden 0 tampered 1" "$(printf '%s\n%s\n' "$L2" "$L3" | classify_markers flowdesk/)"
+check "the same lifecycle hide listed twice counts one key" "lifecycle_hidden 1 tampered 0" "$(printf '%s\n%s\n' "$L1" "$L1" | classify_markers flowdesk/)"
+check "probe/ markers are neither (verify-destination.sh's own hide)" "lifecycle_hidden 0 tampered 0" \
+  "$(printf '%s\n' "D probe/p.probe v7 true $(iso "$se")" | classify_markers flowdesk/)"
+check "another prefix that starts the same is not ours" "lifecycle_hidden 0 tampered 0" \
+  "$(printf '%s\n' "D flowdesk-old/$st v7 true $(iso "$se")" | classify_markers flowdesk/)"
+check "stored versions are not markers" "lifecycle_hidden 0 tampered 0" "$(printf '%s\n' "V flowdesk/$st 600 v1 true" | classify_markers flowdesk/)"
+check "no markers at all" "lifecycle_hidden 0 tampered 0" "$(classify_markers flowdesk/ < /dev/null)"
+x=$(mktemp)
+printf '<ListVersionsResult><IsTruncated>false</IsTruncated><DeleteMarker><IsLatest>true</IsLatest><Key>flowdesk/%s</Key><LastModified>%s</LastModified><VersionId>m1</VersionId></DeleteMarker><DeleteMarker><IsLatest>true</IsLatest><Key>flowdesk/%s</Key><LastModified>%s</LastModified><VersionId>m2</VersionId></DeleteMarker></ListVersionsResult>' \
+  "$st" "$(iso $((se + 31 * 86400)))" "$young" "$(iso $((ye + 86400)))" > "$x"
+check "end to end from a listing (AWS's documented ListObjectVersions shape; B2's not captured)" "lifecycle_hidden 1 tampered 1" \
+  "$(parse_versions "$x" | classify_markers flowdesk/)"
+rm -f "$x"
+
+echo "-- missed bookkeeping, and the scheduler's opt-in"
+fails "two misses in a row do not page" bookkeeping_alert_due 2
+holds "the third does" bookkeeping_alert_due 3
+holds "and later ones are due too (the loop signals once)" bookkeeping_alert_due 4
+holds "BACKUP_SCHEDULER_ENABLED=true starts it" scheduler_enabled true
+for v in "" false TRUE 1 yes " true"; do fails "BACKUP_SCHEDULER_ENABLED='$v' does not" scheduler_enabled "$v"; done
+psqlc() { return 1; }
+t0=$(date +%s)
+fails "Postgres never answers: the wait gives up" wait_for_postgres 3
+t1=$(date +%s)
+holds "it waited about its limit, not forever" test $((t1 - t0)) -ge 2 -a $((t1 - t0)) -le 10
+psqlc() { return 0; }
+holds "Postgres answers: the wait returns at once" wait_for_postgres 3
+unset -f psqlc
 
 echo "-- which backups go up (only those younger than the lock period)"
 now=$(date -u -d '2026-11-25 12:00:00' +%s)
@@ -260,9 +366,9 @@ check "before a query string" 'https://hc.example/ping/abc/fail?rid=1' "$(fail_p
 echo "-- how a failure is retried: exit codes and the two caps"
 check "Unreachable is transient" 75 "$(exit_code_for_class Unreachable)"
 check "Unavailable is transient" 75 "$(exit_code_for_class Unavailable)"
-for c in AuthRefused CapabilityTooBroad NotLocked Tampered OverBudget; do check "$c pages at once (76)" 76 "$(exit_code_for_class $c)"; done
+for c in AuthRefused CapabilityTooBroad NotLocked Tampered OverBudget CapExceeded ApiRefused; do check "$c pages at once (76)" 76 "$(exit_code_for_class $c)"; done
 for c in NoRecipient ConfigInvalid BadDatabaseName; do check "$c is configuration" 78 "$(exit_code_for_class $c)"; done
-for c in DumpFailed DumpUnreadable EncryptFailed ReadFailed NoTimescale UploadFailed S3Failed SizeMismatch NothingToCopy CapabilityUnknown ApiRefused something-new; do
+for c in DumpFailed DumpUnreadable EncryptFailed ReadFailed NoTimescale UploadFailed S3Failed SizeMismatch NothingToCopy CapabilityUnknown something-new; do
   check "$c takes the long cap" 1 "$(exit_code_for_class $c)"
 done
 # retry_plan RC NOW DELAY BASE TRANSIENT_CAP LONG_CAP NEXT_SLOT -> "NEXT_TRY NEW_DELAY"
@@ -273,5 +379,7 @@ check "everything else backs off to 6 hours" "1800 3600 7200 14400 21600 21600 2
 check "the first retry waits the base delay" "1900 1800" "$(retry_plan 75 1000 900 900 1800 21600 99999)"
 check "a configuration failure waits for the next slot, not a backoff" "99999 900" "$(retry_plan 78 1000 14400 900 1800 21600 99999)"
 check "a transient failure after long waits is brought down to the short cap" "2800 1800" "$(retry_plan 75 1000 21600 900 1800 21600 99999)"
+check "no row could be written (73): the short cap, like a transient failure" "2800 1800" "$(retry_plan 73 1000 21600 900 1800 21600 99999)"
+check "the exit code a missed row gets" 73 "$EX_NOBOOK"
 
 exit $bad

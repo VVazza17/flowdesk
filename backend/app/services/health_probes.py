@@ -194,6 +194,8 @@ class SqlRedisProbes:
                         "error_class": r.error_class,
                         "output_bytes": r.output_bytes,
                         "output_watermark": _iso(r.output_watermark),
+                        "output_count": r.output_count,
+                        "bookkeeping_misses": r.bookkeeping_misses,
                     }
                     for r in tk
                 ],

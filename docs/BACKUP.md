@@ -3,6 +3,12 @@
 Implemented in M1 slice 9. Verified by `infra/smoke-slice9.sh`. Use Git Bash on Windows, not PowerShell:
 PowerShell 5.1's redirection corrupts binary files.
 
+**Git Bash forms (2026-12-13).** Every command here is written for Git Bash. Two rules:
+- **A path inside a container** (`/opt/backup/...`) needs `MSYS_NO_PATHCONV=1` at the front of the command, or Git Bash
+  rewrites it to a Windows path (`C:/Program Files/Git/opt/...`) and the container finds nothing.
+- **Long commands are split** with a `\` at the end of each line, so a paste cannot cut one in the middle. Paste the
+  whole block; each `\` must be the last character on its line.
+
 ## If you are here because something failed
 
 The dump is a whole-database copy. Your `.env` is **not** in it, so keep the same `POSTGRES_USER`.
@@ -179,8 +185,10 @@ exists (the stack runs on the desktop). Git history keeps it.
 
 | | Where | State |
 |---|---|---|
-| Scheduling, encryption, upload, lock check, key check, tamper and budget checks, restore with the read key, fail-closed, catch-up, alerts, health | `infra/smoke-m2-slice2.sh` against versitygw (an S3 stand-in with Object Lock), in CI (`backup-offbox`) | **Run** |
-| Backblaze itself: capabilities enforced on S3 calls, default retention, lifecycle, caps, path-style requests | `infra/backup/verify-destination.sh` against the real bucket | **Not run yet** (A15; its first run stopped at step 1, 2026-12-01) |
+| Scheduling, encryption, upload, lock check, key check, tamper and budget checks, lifecycle hides told from tampering, the spending cap, restore with the read key, fail-closed, catch-up, alerts, the opt-in, health | `infra/smoke-m2-slice2.sh` against versitygw (an S3 stand-in with Object Lock), in CI (`backup-offbox`) | **Run** |
+| A backup started before Postgres is ready loses no run; three runs in a row that cannot write their row page once; compose starts Postgres first | `infra/smoke-backup-startup.sh`, in its own compose project, in CI (`backup-offbox`) | **Run** (2026-12-13) |
+| Backblaze itself: capabilities enforced on S3 calls, default retention, path-style requests | `infra/backup/verify-destination.sh` against the real bucket | **Run**: write key OK (A15, 2026-12-02), read key OK (Part C, 2026-12-12) |
+| Backblaze's lifecycle hide (listed as a delete marker? at what age?) and what a spending cap answers | nothing yet | **ASSUMED.** The first real hide, about 2027-01-01..03, is a measurement ([Lifecycle hides](#lifecycle-hides-and-tampering-built-2026-12-13)) |
 | The `b2_authorize_account` answer the key check reads | the real write key, in the backup container | **MEASURED 2026-12-01:** v2 and v3 refuse this key (400 `bad_request`); v4 answers. The answer is kept, redacted, as `infra/backup/fixtures/b2-authorize-v4-write.json`, and the self-test and the stand-in are built from it |
 
 ### What runs, and where
@@ -238,7 +246,7 @@ Backblaze does not document which capabilities it grants.
 |---|---|---|
 | Delete a version | Refused: no `deleteFiles`, and the lock | `verify-destination.sh` steps 4 and 5 |
 | Overwrite | B2 cannot refuse a same-name upload; it keeps the old version | Step 6. The copy never re-uses a name |
-| Hide (a delete marker, allowed by `writeFiles`) | The locked version stays for its 30 days, then lifecycle removes it. A stolen key can shorten history to 30 days, never less | Every copy run lists versions: a delete marker under `flowdesk/` is `Tampered`, paged at once |
+| Hide (a delete marker, allowed by `writeFiles`) | The locked version stays for its 30 days, then lifecycle removes it. A stolen key can shorten history to 30 days, never less | Every copy run lists versions: a delete marker under `flowdesk/` that is not B2's own lifecycle hide is `Tampered`, paged at once ([how they are told apart](#lifecycle-hides-and-tampering-built-2026-12-13)) |
 | Upload junk to run up a bill | Storage grows | The budget check (`OverBudget`) and B2's caps |
 
 **Checked every run, not once.** The copy asks `b2_authorize_account` what the key may do and refuses
@@ -271,8 +279,15 @@ B2_ENDPOINT=https://s3.<region>.backblazeb2.com
 B2_KEY_ID=<the WRITE key's ID>
 B2_APPLICATION_KEY=<the WRITE key>
 BACKUP_PING_URL=<the backup check's ping URL>
+BACKUP_SCHEDULER_ENABLED=true
 # HEARTBEAT_URL stays BLANK on this PC (Kyle, 2026-11-26): it is off or asleep most nights, so it would page nightly.
 ```
+
+**`BACKUP_SCHEDULER_ENABLED=true` on the stack machine only** (Kyle, 2026-12-13). Without exactly `true` (lowercase),
+the `backup` container writes one `skipped` row (`SchedulerDisabled`) and idles: no dump, no upload. That is what keeps
+`docker compose run backup` on the laptop from starting a second scheduler (it did, 2026-12-12; `docs/BUILD-LOG.md`).
+**Never set it on the laptop.** It cannot come from `docker-compose.yml`, whose settings reach the laptop too; only each
+machine's own `.env` tells them apart.
 
 `B2_ENDPOINT` must start with `https://`. Without it every script refuses at its preflight (`ConfigInvalid`, "B2_ENDPOINT
 is not https://..."), since 2026-12-01. Before that a bare host was accepted and curl would have sent it over plain http.
@@ -298,6 +313,43 @@ the private key**, so the backups and the key that opens them never share a mach
 - **Only backups younger than 30 days are uploaded.** An older local weekly would be locked for less than the promise.
   After lifecycle deleted its first copy it would also be re-uploaded every day.
 - Storage is about 32 × the dump size: **55 MB** at today's 1.72 MB dump (MEASURED 2026-11-25).
+
+#### Lifecycle hides and tampering (built 2026-12-13)
+
+B2 lists a lifecycle hide through the S3 API as a **delete marker** (ASSUMED from the docs, not yet seen). FlowDesk never
+makes one under `flowdesk/`, so every copy run judges each delete marker there by **its own time**, never by now
+(the reviewer's amendment, 2026-12-13; `docs/specs/2026-12-13-backup-fix-batch.md`):
+
+```
+age_at_hide = the marker's LastModified - the upload stamp in the object's own name
+```
+
+| Marker | Verdict |
+|---|---|
+| Name exactly `flowdesk_<YYYYMMDDTHHMMSSZ>[.r<N>].tar.age` directly under `flowdesk/`, a real instant (it survives a round trip through `date`), and `age_at_hide` **at least 30 days 00:00:00** | `lifecycle_hidden`: counted in `/health/data` (`backups.copy.lifecycle_hidden`), never paged |
+| Anything else: a younger hide, a malformed or foreign name, a marker with no time | `Tampered`: exit 76, paged once |
+
+- **Why the marker's own time:** judged by now, a hide made at day 5 would turn into a "lifecycle hide" once the stamp
+  was 31 days old, and the tampering would be forgotten.
+- **Why 30 days, not 31:** the rule hides at day 31, so a real hide has about a day of margin. A hide inside the
+  30-day lock is never B2's.
+- **A key with both kinds of marker** counts as tampered, never as hidden.
+- **Markers under `probe/`** (`verify-destination.sh` hides its own probe) are neither, and not counted.
+
+**The first real hide is a measurement, around 2027-01-01..03.** Record its `age_at_hide` in `docs/BUILD-LOG.md`. If it is
+under 30 days, the assumption is falsified: the copy will have paged `Tampered`. Stop and flag it; do not lower the
+threshold to make the page go away. To read it, look at the copy's newest row and `/health/data`:
+
+```
+docker compose -p flowdesk exec -T postgres \
+  psql -U flowdesk -d flowdesk -Atq -c \
+  "select started_at, status, error_class, output_count
+   from task_runs where task_name = 'ops.backup_copy'
+   order by id desc limit 3"
+```
+
+`output_count` is the number of lifecycle hides that run saw. The marker's own time is in the bucket listing, which
+only the B2 console or the laptop's read key can show.
 
 ### The budget (the no-cost rule)
 
@@ -337,21 +389,38 @@ A stale backup does **not** degrade `/health/ready`; it shows on `/health/data` 
   `BACKUP_PING_URL`. Make a check at healthchecks.io with **period 1 day and grace 12 hours** (Kyle, 2026-11-26): a page
   means no verified backup in 36 hours, the same 36 hours as `/health/data`'s `stale`, and a night with this PC off fits
   inside it (DERIVED). If the pings stop for any reason, the provider alerts.
-- **The alert classes page at once:** `AuthRefused`, `CapabilityTooBroad`, `NotLocked`, `Tampered` and `OverBudget`.
+- **The alert classes page at once:**
+  - `AuthRefused`, `CapabilityTooBroad`, `NotLocked`, `Tampered` and `OverBudget`;
+  - `CapExceeded`: B2's spending cap was reached ("B2 spending cap reached, backups stopped"; 2026-12-13);
+  - `ApiRefused`: `b2_authorize_account` answered 400 (2026-12-13).
+
   The scheduler POSTs the class to `BACKUP_PING_URL/fail`, once per occurrence (until the next successful copy).
   Check that the provider accepts `/fail` (healthchecks.io does).
+- **`BookkeepingFailed` pages too** (2026-12-13): the third run in a row of one step that could not write its
+  `task_runs` row (exit 73, Postgres not answering within `BACKUP_PG_WAIT_SECONDS`, default 300). Sent once, until that
+  step writes a row again. The next row records how many were missed (`bookkeeping_misses` on `/health/data`).
+
+**How the cap is recognised.** A refusal (401/403) whose body contains `cap_exceeded` or `cap exceeded` (any case) is
+`CapExceeded`; any other refusal stays `AuthRefused`. Both page, so a wrong guess can only mislabel a page, never
+silence one. Where the words come from (`infra/backup/fixtures/README.md`):
+- **`b2_authorize_account`:** documented by Backblaze (`transaction_cap_exceeded`), not captured.
+- **The S3 API and rclone:** neither documented nor captured (ASSUMED). Backblaze documents no cap error for S3.
 
 ### How a failure is retried
 
 | Failure | Exit | Retried | Pages at once |
 |---|---|---|---|
-| `Unreachable` (B2 or the network away, 429, 5xx), or `task_runs` not writable | 75 | up to **30 minutes** | no |
-| `AuthRefused`, `CapabilityTooBroad`, `NotLocked`, `Tampered`, `OverBudget` | 76 | up to **6 hours** (the fix is made in Backblaze's console, which this machine cannot see) | **yes**, once |
+| `Unreachable` (B2 or the network away, 429, 5xx) | 75 | up to **30 minutes** | no |
+| No `task_runs` row could be written (Postgres did not answer within `BACKUP_PG_WAIT_SECONDS`) | 73 | up to **30 minutes** | the **third in a row**, once (`BookkeepingFailed`) |
+| `AuthRefused`, `CapabilityTooBroad`, `NotLocked`, `Tampered`, `OverBudget`, `CapExceeded`, `ApiRefused` | 76 | up to **6 hours** (the fix is made in Backblaze's console, which this machine cannot see) | **yes**, once |
 | `NoRecipient`, `ConfigInvalid`, `BadDatabaseName` | 78 | **not before the next slot** | no |
-| Everything else (`DumpFailed`, `UploadFailed`, `S3Failed`, `SizeMismatch`, `ApiRefused`: `b2_authorize_account` answered 400, ...) | 1 | up to **6 hours** | no |
+| Everything else (`DumpFailed`, `UploadFailed`, `S3Failed`, `SizeMismatch`, ...) | 1 | up to **6 hours** | no |
 
-**Decided, not built (Kyle, 2026-12-02):** `ApiRefused` moves to the paging row (exit 76, `/fail` once per occurrence), because a
-refused API version never recovers by retrying. Built with the post-Part-A batch (`docs/BUILD-LOG.md`, addendum 2026-12-02).
+`ApiRefused` pages since 2026-12-13 (decided by Kyle 2026-12-02): a refused API version never recovers by retrying.
+
+**Startup ordering (2026-12-13).** Compose starts Postgres before `backup` (`depends_on: service_healthy`). Docker's own
+restart after a reboot or a Docker Desktop start does not honour that, so each run also waits for Postgres itself
+before writing its row. Three catch-ups were lost that way before (2026-12-03 and 12-05; `docs/BUILD-LOG.md`).
 
 "Not before the next slot" is held in the scheduler's memory only, so `docker compose -p flowdesk restart backup`
 retries at once. That is also how a changed `.env` or `recipients.txt` is picked up. A plan change, recorded: the plan
@@ -364,14 +433,12 @@ put `AuthRefused`, `CapabilityTooBroad` and `NotLocked` under configuration (78)
    `RESULT: OK (read key)`.
 2. One backup taken and uploaded by the scheduler, unattended (Part B).
 3. That backup restores on the laptop and the fingerprints match (Part C).
-4. **The tamper check no longer counts lifecycle hides as tampering** (Kyle, 2026-11-27; `docs/BUILD-LOG.md`, addendum 2026-11-27). Today
-   any delete marker under `flowdesk/` fails `Tampered`, so the day-31 lifecycle hide would page every night. Classify by the name's upload
-   stamp: under 31 days, or a name that does not match `flowdesk_<UTC stamp>.tar.age`, is `Tampered`; 31 days or older is counted in
-   `/health/data`, no page. Built and tested before the first real upload turns 31 days old.
-5. **A B2 spending-cap refusal pages as `CapExceeded`, not `AuthRefused`** (Kyle, 2026-11-27; same addendum). Today any 401/403 is
-   `AuthRefused`, so a reached cap would page "the B2 key was refused". The class is decided from the response body (native JSON
-   `code`, S3 XML `<Code>`, rclone stderr), matching B2's documented cap codes, ASSUMED until one real refusal is captured; it pages
-   "B2 spending cap reached, backups stopped". A 401/403 matching no known code stays `AuthRefused`.
+4. **The tamper check no longer counts lifecycle hides as tampering. BUILT 2026-12-13** (decided 2026-11-27, amended 2026-12-13:
+   judged by the marker's own time, 30 days; [Lifecycle hides](#lifecycle-hides-and-tampering-built-2026-12-13)). Deployed with the
+   batch's rebuild; the first real hide, about 2027-01-01..03, is its measurement.
+5. **A B2 spending-cap refusal pages as `CapExceeded`, not `AuthRefused`. BUILT 2026-12-13** (decided 2026-11-27). Read from the
+   response body on all three paths, ASSUMED for S3 and rclone until one real refusal is captured; a refusal matching no cap words
+   still pages, as `AuthRefused`.
 
 ### The restore drill, step by step
 
@@ -464,7 +531,13 @@ Success: `git log -1` shows the commit. Send back: the public key line (it is no
 `docker compose -p flowdesk restart backup` (it reads the new `.env` and `recipients.txt`). Success: `/health/ready` is
 `ok`.
 
-**A15. Git Bash, this PC: the probe.** `docker compose -p flowdesk exec -u postgres backup /opt/backup/verify-destination.sh`
+**A15. Git Bash, this PC: the probe.**
+
+```
+MSYS_NO_PATHCONV=1 docker compose -p flowdesk exec -u postgres backup \
+  /opt/backup/verify-destination.sh
+```
+
 Success: the last line is `RESULT: OK (write key)`. Send back: the whole output. It holds capability names and its own
 words, no secret.
 
@@ -473,7 +546,16 @@ words, no secret.
 Leave the stack running. At 03:00 ET, or on waking if the PC slept through it, the scheduler backs up and uploads.
 Then, in Git Bash:
 
-1. `docker compose -p flowdesk exec -T postgres psql -U flowdesk -d flowdesk -Atq -c "select task_name, status, error_class, started_at from task_runs where task_name like 'ops.backup%' order by id desc limit 4"`
+1. The newest backup rows:
+
+   ```
+   docker compose -p flowdesk exec -T postgres \
+     psql -U flowdesk -d flowdesk -Atq -c \
+     "select task_name, status, error_class, started_at
+      from task_runs where task_name like 'ops.backup%'
+      order by id desc limit 4"
+   ```
+
    Success: an `ops.backup` and an `ops.backup_copy` row, both `succeeded`, started at or after 03:00 ET by the
    scheduler.
 2. `curl -s http://127.0.0.1:8000/health/data`. Success: `backups.copy.state` is `ok`, `budget_state` is `ok`,
@@ -494,15 +576,33 @@ Send back: step 1's rows and step 2's `backups` object.
    - `. ./.env`
    - `set +a`
    - `export B2_KEY_ID="$B2_READ_KEY_ID" B2_APPLICATION_KEY="$B2_READ_APPLICATION_KEY"`
-   - `docker compose run --rm --no-deps -T -e B2_KEY_ID -e B2_APPLICATION_KEY backup /opt/backup/verify-destination.sh --read`
+   - then, as one paste:
 
-   Success: `RESULT: OK (read key)`.
+     ```
+     MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps -T \
+       -e B2_KEY_ID -e B2_APPLICATION_KEY \
+       backup /opt/backup/verify-destination.sh --read
+     ```
+
+   Success: `RESULT: OK (read key)`. Never run `docker compose run backup` with no command on the laptop: since 2026-12-13
+   it only idles there (no `BACKUP_SCHEDULER_ENABLED`), but there is nothing for it to do.
 4. Copy the age key from the password manager to a file, e.g. `~/flowdesk-age.key`.
 5. Git Bash: `bash infra/restore-backup.sh --from-b2 --identity ~/flowdesk-age.key --db flowdesk_drill`
    Success: `fetched <name>` and `OK: restored into 'flowdesk_drill'`.
-6. The fingerprints, with the same cutoff on both sides: on this PC, run `infra/drill-fingerprint.sql` against
-   `flowdesk`; on the laptop, against `flowdesk_drill`. Use the cutoff = the backup's `created_utc` from its manifest:
-   `docker compose exec -T postgres psql -U flowdesk -d <db> -Atq -v cutoff=<stamp> -f - < infra/drill-fingerprint.sql`.
+6. The fingerprints, with the same cutoff on both sides: on **this PC** (the live database), run
+   `infra/drill-fingerprint.sql` against `flowdesk`; on **the laptop** (the restored one), against `flowdesk_drill`.
+   **The cutoff is the backup's NAME STAMP** (2026-12-13), written as an instant: `flowdesk_20261210T152502Z.tar.age`
+   gives `2026-12-10T15:25:02Z`. Not the manifest's `created_utc`: the name stamp is taken just before `pg_dump`
+   starts and `created_utc` after it ends, so a row stored during the dump would count on the PC and be missing from
+   the restore. The manifest is also unreadable here (it is inside the encrypted file, and `restore-backup.sh` deletes
+   its work directory on exit).
+
+   ```
+   docker compose exec -T postgres \
+     psql -U flowdesk -d <db> -Atq \
+     -v cutoff=<stamp> -f - < infra/drill-fingerprint.sql
+   ```
+
    Success: the two outputs are identical.
 7. Delete `~/flowdesk-age.key`.
 
@@ -528,5 +628,7 @@ match.**
   list** (MEASURED 2026-12-01, v4; the fixture). It was, as "the v2 shape", and the stand-in was built from the same
   assumption, so both passed and the real service refused v2 at A15.
 - **The shell scripts' keyed lookups:** the key check (one bucket, the configured one; the capabilities; a 400) and the
-  endpoint check are mutation-checked by `bash infra/mutation-check.sh b2-shell` (`infra/backup/mutations.sh`, 2026-12-01).
+  endpoint check are mutation-checked by `bash infra/mutation-check.sh b2-shell` (`infra/backup/mutations.sh`, 2026-12-01),
+  and since 2026-12-13 also the delete-marker rule (each marker by its own key and time), the cap classes, the startup
+  wait, the bookkeeping threshold and the opt-in (evidence: `docs/evidence/2026-12-13-b2-shell-mutation-check.txt`).
   The rest (an object by name) is covered by the smoke's cases and the self-test only.

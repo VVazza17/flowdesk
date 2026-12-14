@@ -7,6 +7,20 @@ digest (the `FROM` line of `backend/Dockerfile`, since M2 slice 0), so the image
 someone bumps it. What moves is the vulnerability database, which learns of new advisories daily, and Debian,
 which publishes security fixes to `trixie-security` before the published `python:3.12-slim` is rebuilt.
 
+**How a red scheduled run reaches you (2026-12-13).** Nobody watches the Actions tab at 09:17 UTC, so the scheduled run
+ends with a `report` job that waits for every job. All green: it pings `CI_SCHEDULED_PING_URL` (a healthchecks.io check).
+Any job failed or cancelled: it POSTs to that URL + `/fail`, so the check alerts at once, and the job itself goes red.
+If the run never happens at all (GitHub disables scheduled workflows in a repository with no activity for 60 days), the
+pings stop and the check alerts when its period runs out. Setup, once:
+1. On healthchecks.io, a new check `flowdesk-ci-scheduled`: **period 1 day, grace 6 hours** (ASSUMED: one run a day; GitHub
+   may start a scheduled run late under load).
+2. Copy its ping URL, then in Git Bash: `gh secret set CI_SCHEDULED_PING_URL` and paste it at the prompt (never as an
+   argument: it is a credential). The workflow reads it through `env` and never prints it.
+
+Without the secret the `report` job fails on purpose ("the CI_SCHEDULED_PING_URL secret is not set"): loud beats silent
+(Kyle, 2026-12-13). **Fallback:** GitHub e-mails the owner when a scheduled workflow fails (Settings, Notifications, Actions:
+"Send notifications for failed workflows only"; menu path ASSUMED, not checked); keep it on, it is the only alert if healthchecks.io is unreachable.
+
 **The cost of the pin.** The base no longer picks up fixes by itself. This scan, which only fires on fixable
 HIGH or above, is the tripwire, so lower-severity fixes wait until the next bump.
 

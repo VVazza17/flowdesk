@@ -14,7 +14,8 @@ on:
     # New advisories appear without any commit. 09:17 UTC, off the hour when runners are busiest.
     - cron: "17 9 * * *"
 
-# Nothing here needs to write to the repo, and no job is given a secret.
+# Nothing here needs to write to the repo. One job is given one secret: `report` (scheduled runs only) gets
+# CI_SCHEDULED_PING_URL, through env and never echoed (backup fix batch, 2026-12-13; docs/RUNBOOK-IMAGE-CVE.md).
 permissions:
   contents: read
 
@@ -60,11 +61,13 @@ jobs:
   backup-offbox:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cp .env.example .env
       - run: bash infra/smoke-m2-slice2.sh
+      # A6 of the backup fix batch: a backup started before Postgres is ready loses no run. Its own compose project.
+      - run: bash infra/smoke-backup-startup.sh
 
   # DECISION: QEMU, because native arm64 runners aren't free on private repos. See check_arm64 in
   # ci-checks.sh for what this does and does not prove.
@@ -119,3 +122,31 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash infra/ci-checks.sh license
+
+  # A scheduled run that fails must reach Kyle (backup fix batch, 2026-12-13, item 7): nobody watches the Actions tab
+  # at 09:17 UTC. On schedule only, after EVERY job: on a scheduled run the push-only jobs are `skipped`, which is not
+  # a failure, so a job later added to the schedule is covered without editing this list (lint's
+  # check_report_needs_every_job fails if a job is missing from it). Success pings the monitor; any failed or
+  # cancelled job POSTs /fail. The URL is a credential: it reaches the step only through env, is never echoed (GitHub
+  # also masks it), and curl prints no URL on error. DECISION (Kyle, 2026-12-13): a missing secret turns this job RED
+  # rather than skipping it: loud beats silent, and GitHub's own failure e-mail is the fallback.
+  report:
+    if: always() && github.event_name == 'schedule'
+    needs: [lint, test, migration-smoke, backup-restore, backup-offbox, arm64, security, license]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Tell the monitor how the scheduled run went
+        env:
+          PING_URL: ${{ secrets.CI_SCHEDULED_PING_URL }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          [ -n "$PING_URL" ] || { echo "::error::the CI_SCHEDULED_PING_URL secret is not set: a failed scheduled run would reach no one"; exit 1; }
+          echo "job results: $RESULTS"
+          case " $RESULTS " in
+            *" failure "* | *" cancelled "*) suffix=/fail ;;
+            *) suffix= ;;
+          esac
+          curl -fsS -m 10 --retry 3 -o /dev/null --data-raw "scheduled CI: $RESULTS" "${PING_URL}${suffix}" \
+            || { echo "::error::the monitor did not accept the ping"; exit 1; }
+          [ -z "$suffix" ] || { echo "::error::a scheduled job failed: $RESULTS (the monitor was told)"; exit 1; }

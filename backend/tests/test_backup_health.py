@@ -285,3 +285,65 @@ def test_no_measurement_yet() -> None:
         None,
         None,
     )
+
+
+# --- the backup fix batch (2026-12-13): lifecycle hides and missed bookkeeping --------------------
+
+
+def with_counts(row: dict[str, Any], count: int | None, misses: int | None) -> dict[str, Any]:
+    return {**row, "output_count": count, "bookkeeping_misses": misses}
+
+
+def test_lifecycle_hidden_is_the_copys_own_count() -> None:
+    """Rule 9: the BACKUP row carries a larger output_count. A lookup that lost its task name
+    would report it as the bucket's lifecycle hides."""
+    probes = FakeProbes(
+        tasks=[
+            with_counts(run(BACKUP, "succeeded"), 99, 0),
+            with_counts(run(BACKUP_COPY, "succeeded"), 2, 0),
+        ],
+        successes={BACKUP: NOW, BACKUP_COPY: NOW},
+    )
+    copy = client(probes).get("/health/data").json()["backups"]["copy"]
+    assert copy["lifecycle_hidden"] == 2
+    assert copy["tampered"] is False
+
+
+def test_lifecycle_hidden_is_reported_on_a_tampered_failure_too() -> None:
+    probes = FakeProbes(
+        tasks=[with_counts(run(BACKUP_COPY, "failed", "Tampered"), 3, 0)],
+        successes={BACKUP_COPY: NOW - timedelta(hours=2)},
+    )
+    copy = client(probes).get("/health/data").json()["backups"]["copy"]
+    assert (copy["lifecycle_hidden"], copy["tampered"]) == (3, True)
+
+
+def test_lifecycle_hidden_is_null_before_any_measurement() -> None:
+    probes = FakeProbes(tasks=[run(BACKUP_COPY, "skipped", "NotConfigured")])
+    assert client(probes).get("/health/data").json()["backups"]["copy"]["lifecycle_hidden"] is None
+
+
+@pytest.mark.parametrize(("backup_misses", "copy_misses"), [(5, 1), (1, 5)])
+def test_bookkeeping_misses_are_each_steps_own(backup_misses: int, copy_misses: int) -> None:
+    """Rule 9, both orderings: either step's count is the larger one; each step shows its own."""
+    probes = FakeProbes(
+        tasks=[
+            with_counts(run(BACKUP, "succeeded"), None, backup_misses),
+            with_counts(run(BACKUP_COPY, "succeeded"), 0, copy_misses),
+        ],
+        successes={BACKUP: NOW, BACKUP_COPY: NOW},
+    )
+    b = client(probes).get("/health/data").json()["backups"]
+    assert (b["backup"]["bookkeeping_misses"], b["copy"]["bookkeeping_misses"]) == (
+        backup_misses,
+        copy_misses,
+    )
+
+
+def test_bookkeeping_misses_never_degrade_ready() -> None:
+    probes = FakeProbes(
+        tasks=[with_counts(run(BACKUP, "succeeded"), None, 7)], successes={BACKUP: NOW}
+    )
+    resp = client(probes).get("/health/data")
+    assert resp.status_code == 200
+    assert resp.json()["backups"]["backup"]["bookkeeping_misses"] == 7

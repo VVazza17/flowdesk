@@ -1,0 +1,20 @@
+# bash infra/mutation-check.sh b2-backup, run 2026-12-13 (backup fix batch, A3/A4; working tree on top of f969b83, uncommitted at run time)
+# The database password reached the container by name only (-e PGPASSWORD), the A7 fix.
+baseline: tests/test_backup_counts_db.py, tests/test_backup_health.py, tests/test_backup_sizes_db.py pass unmutated
+   1. caught                   lifecycle_hidden is read from the backup's row  [-k lifecycle_hidden_is_the_copys]  1 failed, 24 deselected in 0.80s
+   2. caught                   bookkeeping_misses are read from one step for both  [-k bookkeeping_misses_are_each]  1 failed, 23 deselected in 0.84s
+   3. caught                   the probe drops the count  [-k newest_rows_counts]  1 failed, 2 deselected in 1.66s
+   4. caught                   the probe drops the misses  [-k newest_rows_counts]  1 failed, 2 deselected in 1.60s
+   5. caught                   the probe reads each task's OLDEST row  [-k newest_rows_counts]  1 failed, 2 deselected in 1.69s
+   6. caught                   0016's downgrade leaves a column behind  [-k downgrades_to_0015]  1 failed, 2 deselected in 1.78s
+   7. caught                   the copy's fields come from the backup's row  [-k its_own_measurement]  1 failed, 24 deselected in 0.83s
+   8. caught                   tampered is read from any task's row  [-k tampered_is_the_copys]  1 failed, 24 deselected in 0.81s
+   9. caught                   the over line is strict  [-k budget_states]  1 failed, 24 deselected in 0.73s
+  10. caught                   the warn line is ignored  [-k budget_states]  1 failed, 24 deselected in 0.79s
+  11. caught                   weekly sizes are not shown  [-k weekly_sizes]  1 failed, 24 deselected in 0.80s
+  12. caught                   the weekly query loses its task name  [-k newest_successful_backup]  1 failed, 1 deselected in 1.60s
+  13. caught                   the weekly query loses its status  [-k newest_successful_backup]  1 failed, 1 deselected in 1.63s
+  14. caught                   the weekly query keeps rows with no size  [-k newest_successful_backup]  1 failed, 1 deselected in 1.65s
+  15. caught                   the weekly query takes the oldest success of a week  [-k newest_successful_backup]  1 failed, 1 deselected in 1.56s
+  16. caught                   the weekly query is unbounded  [-k at_most_eight]  1 failed, 1 deselected in 1.74s
+16/16 mutations caught

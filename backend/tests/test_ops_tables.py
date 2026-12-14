@@ -68,6 +68,9 @@ SPEC = {
             ("output_watermark", "timestamp with time zone"),
             # 0015 (the B2 off-box copy): bytes the run measured.
             ("output_bytes", "bigint"),
+            # 0016 (the backup fix batch): a measured count, and missed bookkeeping in a row.
+            ("output_count", "integer"),
+            ("bookkeeping_misses", "integer"),
         ],
         ["id"],
     ),

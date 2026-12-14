@@ -69,7 +69,7 @@ mutate "a missing required capability is not refused" \
 mutate "a 400 from authorize is the generic class again" \
   '    400) echo ApiRefused ;;' '    400) classify_http "$1" ;;'
 mutate "check_key classifies with classify_http (the 400 case bypassed)" \
-  'cls=$(classify_authorize "$code")' 'cls=$(classify_http "$code")'
+  'cls=$(classify_authorize "$code" "$out")' 'cls=$(classify_http "$code")'
 mutate "check_key asks v2 again" \
   'b2api/v4/b2_authorize_account' 'b2api/v2/b2_authorize_account'
 mutate "an endpoint without https:// is accepted again (the old bare-host match)" \
@@ -77,6 +77,77 @@ mutate "an endpoint without https:// is accepted again (the old bare-host match)
   '[[ ${1#*://} =~ ^s3\.([a-z0-9-]+)\.backblazeb2\.com/?$ ]] || return 1'
 mutate "http:// is accepted" \
   '[[ $1 =~ ^https://s3\.' '[[ $1 =~ ^https?://s3\.'
+
+# --- added 2026-12-13 with the backup fix batch (docs/specs/2026-12-13-backup-fix-batch.md, A4) -----------------
+# Delete markers: judged by the marker's own time (the amendment), the 30-day threshold, the strict name.
+mutate "the marker is judged by NOW, not its own time (the amendment's mutation)" \
+  '  m=$(s3_time_epoch "$3") || { echo Tampered; return 0; }' '  m=$(date -u +%s)'
+mutate "a marker without a time is judged by now instead of Tampered" \
+  '  m=$(s3_time_epoch "$3") || { echo Tampered; return 0; }' '  m=$(s3_time_epoch "$3") || m=$(date -u +%s)'
+mutate "the threshold is exclusive (30d00h00m becomes Tampered)" \
+  '-ge $((LIFECYCLE_HIDE_MIN_DAYS * 86400))' '-gt $((LIFECYCLE_HIDE_MIN_DAYS * 86400))'
+mutate "the threshold is 29 days" 'LIFECYCLE_HIDE_MIN_DAYS=30' 'LIFECYCLE_HIDE_MIN_DAYS=29'
+mutate "the threshold is 31 days" 'LIFECYCLE_HIDE_MIN_DAYS=30' 'LIFECYCLE_HIDE_MIN_DAYS=31'
+mutate "the threshold is in hours, not days" '$((LIFECYCLE_HIDE_MIN_DAYS * 86400))' '$((LIFECYCLE_HIDE_MIN_DAYS * 3600))'
+mutate "the stamp's round trip is dropped (an impossible date is accepted as its rolled-over instant)" \
+  '  [ "$(date -u -d "@$e" +%Y%m%dT%H%M%SZ)" = "$s" ] || return 1' '  :'
+mutate "the name pattern is not anchored at the start (a sub-folder passes)" \
+  '[[ $1 =~ ^flowdesk_(' '[[ $1 =~ flowdesk_('
+mutate "the name pattern is not anchored at the end (a .partial passes)" \
+  '(\.r[0-9]+)?\.tar\.age$ ]]' '(\.r[0-9]+)?\.tar\.age ]]'
+mutate "any prefix is a backup name (another database's dump passes)" \
+  '[[ $1 =~ ^flowdesk_(' '[[ $1 =~ ^[a-z]+_('
+# Not a mutation: "the stamp's Z optional" ([0-9]{6}Z?) is EQUIVALENT (measured 2026-12-13, it survived): the round
+# trip compares against date's output, which always ends in Z, so a name without one still fails. Dropping the round
+# trip is the mutation above, and it is caught.
+mutate "the S3 time is not parsed (any text is now)" \
+  '  [[ $1 =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$ ]] || return 1' \
+  '  [[ $1 =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$ ]] || { date -u +%s; return 0; }'
+mutate "the prefix is not stripped (every name is foreign)" '  rest=${2#"$1"}' '  rest=$2'
+mutate "markers outside the prefix are counted (probe/ pages)" '    [ "${key#"$p"}" != "$key" ] || continue' '    :'
+mutate "stored versions are judged as markers" '    [ "$kind" = D ] || continue' '    :'
+mutate "a key with a tampered marker also counts as hidden" \
+  "  n_h=\$( (printf '%s' \"\$h\" | sort -u; printf '%s' \"\$t\" | sort -u; printf '%s' \"\$t\" | sort -u) | sort | uniq -u | grep -c . || true)" \
+  "  n_h=\$(printf '%s' \"\$h\" | sort -u | grep -c . || true)"
+mutate "hidden keys are not de-duplicated" \
+  "  n_h=\$( (printf '%s' \"\$h\" | sort -u;" "  n_h=\$( (printf '%s' \"\$h\";"
+mutate "tampered keys are not de-duplicated" \
+  "  n_t=\$(printf '%s' \"\$t\" | sort -u | grep -c . || true)" "  n_t=\$(printf '%s' \"\$t\" | grep -c . || true)"
+mutate "the listing parser drops a marker's LastModified" \
+  'kind != "" && $1 == "LastModified" { m = $2 }' 'kind != "" && $1 == "LastModifiedX" { m = $2 }'
+# The spending cap: from the body, on every path; a wrong guess may only mislabel, never silence.
+mutate "classify_s3 ignores the body (a cap is AuthRefused)" \
+  '  if [ "$cls" = AuthRefused ] && body_says_cap "$2"; then cls=CapExceeded; fi' '  :'
+mutate "classify_s3 reads cap words on any answer (a 500 with them pages as a cap)" \
+  '  if [ "$cls" = AuthRefused ] && body_says_cap "$2"; then' '  if body_says_cap "$2"; then'
+mutate "the cap pattern loses the error code form" "CAP_PATTERN='cap_exceeded|cap exceeded'" "CAP_PATTERN='cap exceeded'"
+mutate "the cap pattern loses the message form" "CAP_PATTERN='cap_exceeded|cap exceeded'" "CAP_PATTERN='cap_exceeded'"
+mutate "the cap match is case-sensitive" 'body_says_cap() { grep -Eqi ' 'body_says_cap() { grep -Eq '
+mutate "rclone's refusal is never a cap" \
+  '    if body_says_cap "$file"; then echo CapExceeded; else echo AuthRefused; fi' '    echo AuthRefused'
+mutate "check_key passes no body (a capped key check is AuthRefused)" \
+  'cls=$(classify_authorize "$code" "$out")' 'cls=$(classify_authorize "$code")'
+mutate "the listing classifies by status only" \
+  '    cls=$(classify_s3 "$code" "$page")' '    cls=$(classify_http "$code")'
+mutate "authorize reads the body before the status (a 400 with cap words is CapExceeded)" \
+  '    400) echo ApiRefused ;;' '    400) classify_s3 403 "${2:-/dev/null}" ;;'
+mutate "CapExceeded no longer pages (exit 76)" \
+  'OverBudget | CapExceeded | ApiRefused) echo "$EX_ALERT"' 'OverBudget | ApiRefused) echo "$EX_ALERT"'
+mutate "ApiRefused no longer pages (exit 76)" \
+  'OverBudget | CapExceeded | ApiRefused) echo "$EX_ALERT"' 'OverBudget | CapExceeded) echo "$EX_ALERT"'
+# Startup ordering, bookkeeping and the opt-in.
+mutate "exit 73 is retried on the long cap" \
+  '[ "$rc" -ne "$EX_TRANSIENT" ] && [ "$rc" -ne "$EX_NOBOOK" ] || limit=$cap' '[ "$rc" -ne "$EX_TRANSIENT" ] || limit=$cap'
+mutate "EX_NOBOOK is not 73" 'EX_NOBOOK=73' 'EX_NOBOOK=74'
+mutate "bookkeeping pages on the fourth miss" 'BOOKKEEPING_ALERT_AFTER=3' 'BOOKKEEPING_ALERT_AFTER=4'
+mutate "bookkeeping pages on the second miss" 'BOOKKEEPING_ALERT_AFTER=3' 'BOOKKEEPING_ALERT_AFTER=2'
+mutate "bookkeeping's threshold is exclusive" '{ [ "$1" -ge "$BOOKKEEPING_ALERT_AFTER" ]; }' '{ [ "$1" -gt "$BOOKKEEPING_ALERT_AFTER" ]; }'
+mutate "any non-empty value enables the scheduler" 'scheduler_enabled() { [ "$1" = true ]; }' 'scheduler_enabled() { [ -n "$1" ]; }'
+mutate "the scheduler is always enabled" 'scheduler_enabled() { [ "$1" = true ]; }' 'scheduler_enabled() { :; }'
+mutate "the Postgres wait gives up as if it had answered" \
+  '    [ $(($(date +%s) - start)) -lt "$limit" ] || return 1' '    [ $(($(date +%s) - start)) -lt "$limit" ] || return 0'
+mutate "the Postgres wait does not wait" \
+  '  until psqlc -c '"'"'select 1'"'"' > /dev/null 2>&1; do' '  until :; do'
 
 echo "caught $caught, survived $survived, broken $broken"
 [ "$survived" -eq 0 ] && [ "$broken" -eq 0 ]

@@ -356,7 +356,7 @@ a fact worth stating:
 | `ok` | A run succeeded within `stale_after_seconds` (36 h, `BACKUP_STALE_AFTER_HOURS`) |
 | `stale` | It did, but longer ago than that |
 | `never_succeeded` | It has run and failed, and has never succeeded (e.g. `last_error_class` = `NoRecipient`) |
-| `not_configured` | The newest run was `skipped`: no B2 bucket is set (`B2_BUCKET`). Never a success. |
+| `not_configured` | The newest run was `skipped`: no B2 bucket is set (`B2_BUCKET`), or, for `backup`, the scheduler is not enabled on this machine (`last_error_class` = `SchedulerDisabled`: `BACKUP_SCHEDULER_ENABLED` is not `true` in its `.env`; 2026-12-13). Never a success. |
 | `no_runs` | No row at all: the container has not tried yet |
 
 `backups.backup` is the dump, encrypt and keep-locally step. `backups.copy` is the off-box copy to Backblaze B2
@@ -374,7 +374,14 @@ copy whose last attempt failed is still `ok` while an earlier copy is recent eno
 | `copy.budget_bytes` | 10,000,000,000: B2's always-free 10 GB (ASSUMED decimal). |
 | `copy.budget_state` | `ok`; `warn` from 80%; `over` from 95%, where the copy refuses new uploads and pages. `null` with nothing measured. |
 | `copy.copied_through` | The newest backup the bucket held, from its name (`task_runs.output_watermark`). |
-| `copy.tampered` | The latest copy run found a delete marker under `flowdesk/`. FlowDesk never makes one. |
+| `copy.tampered` | The latest copy run found a delete marker under `flowdesk/` that is not B2's lifecycle hide. FlowDesk never makes one. |
+
+**Fields added with the backup fix batch (migration 0016, 2026-12-13; `docs/specs/2026-12-13-backup-fix-batch.md`):**
+
+| Field | Meaning |
+|---|---|
+| `copy.lifecycle_hidden` | How many backups under `flowdesk/` the latest copy run found hidden by B2's lifecycle rule: a delete marker made at least 30 days after the upload stamp in the object's own name, judged by the marker's own time (`docs/BACKUP.md`, "Lifecycle hides and tampering"). Counted, never paged. Read from the copy's own row (`task_runs.output_count`), on a failed run too when it got as far as listing. `null` before any measurement. Expected to rise from 0 around 2027-01-01..03, the first real hide. |
+| `backup.bookkeeping_misses`, `copy.bookkeeping_misses` | Each step's own count: how many attempts in a row, just before its newest row, could not write a row at all (Postgres did not answer within `BACKUP_PG_WAIT_SECONDS`; exit 73). `0` normally (the scheduler passes it); `null` for a run started by hand, and for rows written before 0016. The third in a row pages once as `BookkeepingFailed`. Never degrades `/health/ready`. |
 
 **Error classes.** Backup: `NoRecipient`, `DumpFailed`, `DumpUnreadable`, `EncryptFailed`, `ReadFailed`,
 `NoTimescale`. Copy:
@@ -385,7 +392,9 @@ copy whose last attempt failed is still `ok` while an earlier copy is recent eno
 | `AuthRefused` | B2 refused the key (401/403), or a wrong secret | up to 6 h | **yes** |
 | `CapabilityTooBroad` | The key holds a capability outside its list (e.g. `deleteFiles`, `bypassGovernance`), or is not restricted to the bucket | up to 6 h | **yes** |
 | `NotLocked` | An upload is not locked GOVERNANCE for the full period: the bucket's default retention is wrong or gone | up to 6 h | **yes** |
-| `Tampered` | A delete marker under `flowdesk/` that FlowDesk did not make. The uploads of that run still went up. | up to 6 h | **yes** |
+| `Tampered` | A delete marker under `flowdesk/` that is not B2's lifecycle hide: made less than 30 days after the name's upload stamp, on a name that is not exactly a backup's, or with no time. The uploads of that run still went up. | up to 6 h | **yes** |
+| `CapExceeded` | B2's spending cap: a refusal (401/403) whose body says `cap_exceeded` / `cap exceeded` (documented for `b2_authorize_account`; ASSUMED for S3 and rclone). Pages "B2 spending cap reached, backups stopped". | up to 6 h | **yes** |
+| `ApiRefused` | `b2_authorize_account` answered 400: B2 refused the request itself (as it refused API v2 and v3 for this key). Pages since 2026-12-13. | up to 6 h | **yes** |
 | `OverBudget` | The bucket would pass 95% of 10 GB; nothing was uploaded | up to 6 h | **yes** |
 | `ConfigInvalid` | A setting is missing or wrong, the key is for another bucket or lacks a required capability, or b2_authorize_account answered in an unexpected shape | not before the next slot | no |
 | `UploadFailed`, `S3Failed`, `SizeMismatch`, `NothingToCopy` | Everything else | up to 6 h | no |

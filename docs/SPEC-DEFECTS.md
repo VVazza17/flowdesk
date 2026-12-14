@@ -786,8 +786,12 @@ Resolve before the first premium-module template is written (§7.5).
 
 Plan, not built: `docs/BUILD-LOG.md`, addendum 2026-11-25 (second). **This entry closes when a backup the scheduler took and uploaded
 unattended restores on the laptop with matching fingerprints, and the tamper check ignores lifecycle hides** (Kyle, 2026-11-27: the
-day-31 lifecycle hide is a delete marker, which today fails `Tampered`; fix decided, not built, in `docs/BUILD-LOG.md`, addendum 2026-11-27), **and a B2 spending-cap refusal pages as `CapExceeded`,
-not `AuthRefused`** (Kyle, 2026-11-27: today any 401/403 is `AuthRefused`; fix decided, not built, same addendum). The bars polls stay behind `BARS_POLL_ENABLED=false` until then.
+day-31 lifecycle hide is a delete marker, which failed `Tampered`; decided in `docs/BUILD-LOG.md`, addendum 2026-11-27; **BUILT 2026-12-13**, amended to judge
+each marker by its own time, 30 days, `docs/specs/2026-12-13-backup-fix-batch.md`), **and a B2 spending-cap refusal pages as `CapExceeded`,
+not `AuthRefused`** (Kyle, 2026-11-27; **BUILT 2026-12-13**, same spec: from the response body, ASSUMED for S3 and rclone). **Both are built, not yet
+deployed** (deploying is Kyle's step), **and the lifecycle one is still a measurement:** the first real hide, about 2027-01-01..03, must show
+`age_at_hide` of 30 days or more, or the assumption is falsified (`docs/BACKUP.md`). What remains for this entry: the desktop fingerprint at the
+backup's name stamp, matching the laptop's (`docs/BUILD-LOG.md`, 2026-12-12). The bars polls stay behind `BARS_POLL_ENABLED=false` until then.
 
 ### The proposal
 §13 says "Nightly `pg_dump` to a local disk path or free-tier object storage". No slice or milestone owns

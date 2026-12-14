@@ -68,10 +68,16 @@ below).
   **Every run re-checks it:**
   - the key's capabilities (`CapabilityTooBroad`);
   - each upload's lock (`NotLocked`);
-  - delete markers under `flowdesk/` (`Tampered`);
+  - delete markers under `flowdesk/`, each judged by its OWN time: 30+ days after the name's stamp is B2's lifecycle hide
+    (counted, `lifecycle_hidden`), anything else `Tampered` (built 2026-12-13; the first real hide, about 2027-01-01..03, is a
+    measurement: under 30 days falsifies it);
   - the bucket against 95% of the free 10 GB (`OverBudget`; every version counted).
 
-  Those, and `AuthRefused`, exit 76 and POST the class to `BACKUP_PING_URL/fail` once per occurrence.
+  Those, `AuthRefused`, `CapExceeded` (a refusal whose body names B2's spending cap) and `ApiRefused` (a 400 from
+  `b2_authorize_account`) exit 76 and POST the class to `BACKUP_PING_URL/fail` once per occurrence; three runs in a row that
+  cannot write their `task_runs` row (exit 73, Postgres not answering) POST `BookkeepingFailed` once. **The scheduler runs only
+  with `BACKUP_SCHEDULER_ENABLED=true` in that machine's `.env`** (the desktop's; never the laptop's). Built 2026-12-13
+  (`docs/specs/2026-12-13-backup-fix-batch.md`, migration 0016), **not deployed until Kyle rebuilds the stack.**
   **Secrets** (`B2_KEY_ID`, `B2_APPLICATION_KEY`; the read key `B2_READ_*` on the laptop only) never reach a command
   line, a log or `task_runs`: B2's error bodies echo the key ID, so only class names are stored. **The age private key is
   made on the laptop and lives in the password manager**; the stack machine never holds it. Without a real key in
@@ -81,15 +87,15 @@ below).
   (`backup-offbox`); **only the key check has run against Backblaze** (2026-12-01, A15 step 1: B2 refuses `b2_authorize_account` v2
 and v3 for this key, v4 answers; `check_key` is on v4, judged from a redacted capture of the real answer in `infra/backup/fixtures/`,
 which the self-test and the stand-in are built from: **stand-ins answer in a captured shape, never a hand-written one**; a 400 is
-`ApiRefused` (exit 1 today; **to page at once, exit 76, decided 2026-12-02, built with the post-Part-A batch, NOT BUILT**); `B2_ENDPOINT` without `https://` is refused; `bash infra/mutation-check.sh b2-shell`): `infra/backup/verify-destination.sh` is the real-bucket
+`ApiRefused` (exit 76, pages, built 2026-12-13); `B2_ENDPOINT` without `https://` is refused; `bash infra/mutation-check.sh b2-shell`): `infra/backup/verify-destination.sh` is the real-bucket
   probe (write mode on this PC, `--read` on the laptop). **The backup image's CI scan is REPORT-ONLY** (fixable HIGH in the
   Timescale base, which is also the stack's Postgres, and in Alpine's `age`; none in rclone). **The bump to 16.16 is approved
   for AFTER IDEA-029's drill passes, never before (Kyle, 2026-11-26): drill, then a fresh verified backup, then the bump per
   the runbook (with any TimescaleDB extension update), then gate and CI. The scan stays report-only until then.** It closes on the drill in `docs/BACKUP.md` (Parts A to C: Kyle's setup, one unattended backup, restore on the
-  laptop with matching fingerprints) **and on the tamper check ignoring lifecycle hides** (today any delete marker under `flowdesk/` is
-  `Tampered`, so B2's day-31 hide would page nightly; fix decided 2026-11-27, classify by the name's upload stamp, NOT BUILT; deadline: before
-  the first real upload turns 31 days old; `docs/BUILD-LOG.md` addendum 2026-11-27) **and on a spending-cap refusal paging as `CapExceeded`,
-  not `AuthRefused`** (today any 401/403 is `AuthRefused`; class from the response body, cap codes ASSUMED until one is seen; NOT BUILT, same addendum). A plain `pg_restore` silently damages hypertables: use `infra/restore.sh`, or
+  laptop with matching fingerprints) **and on the tamper check ignoring lifecycle hides** (BUILT 2026-12-13, judged by each marker's own time; deploy before
+  the first real upload turns 31 days old) **and on a spending-cap refusal paging as `CapExceeded`,
+  not `AuthRefused`** (BUILT 2026-12-13, from the response body; ASSUMED for S3 and rclone until one is seen). What remains: the desktop
+  fingerprint at the backup's name stamp, matching the laptop's (`docs/BUILD-LOG.md` 2026-12-12). A plain `pg_restore` silently damages hypertables: use `infra/restore.sh`, or
   `infra/restore-backup.sh [--from-b2]` for a scheduled backup.
 - **Reference tables, universes and calendars are built (M2 slice 3, 2026-11-10).** Migration 0003 adds `currencies`, `exchanges`, `symbols`, `provider_mappings`,
   `universes`, `universe_membership` and `trading_sessions`; `python -m app.seed` (run by the `migrate` service
@@ -453,6 +459,8 @@ bash infra/smoke-m2-slice5-fred-failures.sh # M2 slice 5: FRED 500/423/429 via a
 bash infra/smoke-m2-f3-rolling.sh # F-6b: F3 late arrival + rolled-off exemption through the real worker, on a scratch database it creates and drops
 bash infra/smoke-m2-beat-schedule.sh # IDEA-043: image owns /var/lib/beat, compose volume, a recreated Beat catches up a missed firing with the volume and not without it (~9 min)
 bash infra/smoke-m2-slice2.sh     # M2 slice 2: encrypt, upload to a B2 stand-in (versitygw, Object Lock), key/lock/tamper/budget alerts, restore --from-b2
+                                  #   (starts with `up -d --build`: it recreates the live stack and migrates it; run it in CI, not on a live PC)
+bash infra/smoke-backup-startup.sh # backup fix batch A6: Postgres down at start loses no run; 3 misses page once. Its OWN compose project
 docker compose run --rm worker python -m app.backfill   # FRED revision history, every series not yet captured; --series A,B [--force]
 docker compose run --rm worker python -m app.bars_backfill   # 2 years of settled daily bars, every mapped symbol; --symbols A,B. A re-run writes 0
 docker compose run --rm worker python -m app.bars_backfill --interval 15m   # 58 days of 15m (own daily split check first). Any hour (F-6a, 2026-11-20)
@@ -462,7 +470,7 @@ docker compose exec -T postgres psql -U flowdesk -d <db> -Atq -v cutoff=<stamp> 
 bash infra/backup.sh              # dump + manifest into dumps/. Restoring and the version trap: docs/BACKUP.md
 bash infra/restore.sh dumps/<name>.dump --db <new-or-empty-db>   # refuses a non-empty target
 bash infra/restore-backup.sh --from-b2 [<name>.tar.age] --identity <age key> --db <new-or-empty-db>   # a scheduled backup, on the laptop, read key in .env
-docker compose -p flowdesk exec -u postgres backup /opt/backup/verify-destination.sh   # the real-bucket probe (write key); --read on the laptop
+MSYS_NO_PATHCONV=1 docker compose -p flowdesk exec -u postgres backup /opt/backup/verify-destination.sh   # real-bucket probe (write key); --read on the laptop
 bash infra/mutation-check.sh m2-slice6-step2   # rule 9 mutations in a copy of backend/ (backend/tools/mutate.py); each must be caught
 bash infra/mutation-check.sh m2-slice6-step3   # the yfinance client and parser (also: heartbeat-clock, m2-slice6-step4, -step5, -step5b)
 bash infra/ci-checks.sh lint      # also: test | audit | license | arm64. Same code ci.yml runs

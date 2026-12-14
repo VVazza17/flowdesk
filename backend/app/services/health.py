@@ -398,11 +398,16 @@ def assemble_backups(
     first (Kyle, 2026-11-25: the dump's growth is ASSUMED until this shows it). `copy.bucket_bytes`
     is every version in the bucket as the latest copy run measured it, hidden ones included;
     `copied_through` the newest backup the bucket held then; `tampered` whether that run found a
-    delete marker under the backup prefix (FlowDesk never makes one).
+    delete marker under the backup prefix that is not B2's lifecycle hide; `lifecycle_hidden` how
+    many backups that run found hidden by the lifecycle rule (judged by each marker's own time; the
+    copy's `task_runs.output_count`, migration 0016). Each step's `bookkeeping_misses`: how many of
+    its attempts in a row, before its newest row, could not write a row at all (Postgres down);
+    three in a row page through the monitor's /fail (backup-loop.sh), never through here.
     """
     by_name = {t["task_name"]: t for t in tasks}
     out = {
         key: classify_backup_task(by_name.get(name), successes.get(name), now, stale_after)
+        | {"bookkeeping_misses": (by_name.get(name) or {}).get("bookkeeping_misses")}
         for key, name in (("backup", BACKUP), ("copy", BACKUP_COPY))
     }
     out["backup"]["sizes_weekly"] = [
@@ -417,6 +422,7 @@ def assemble_backups(
         "budget_state": budget_state(bucket_bytes),
         "copied_through": latest_copy.get("output_watermark"),
         "tampered": latest_copy.get("error_class") == "Tampered",
+        "lifecycle_hidden": latest_copy.get("output_count"),
     }
     return out
 

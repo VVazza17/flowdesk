@@ -33,14 +33,15 @@ if [ -z "${B2_BUCKET:-}" ]; then
   exit 0
 fi
 
-if ! id=$(task_start ops.backup_copy) || [ -z "$id" ]; then
-  jlog error copy_bookkeeping_failed "detail=could not write task_runs; is Postgres up?"
-  exit "$EX_TRANSIENT"   # nothing was recorded, so nothing is noise; Postgres coming back is what fixes it
+# Postgres first, as in run-backup.sh: a run that cannot write its row does nothing and exits 73.
+if ! wait_for_postgres || ! id=$(task_start ops.backup_copy) || [ -z "$id" ]; then
+  jlog error copy_bookkeeping_failed "detail=could not write task_runs within ${BACKUP_PG_WAIT_SECONDS:-300} s; is Postgres up?"
+  exit "$EX_NOBOOK"   # the scheduler counts these; the third in a row pages (backup-loop.sh)
 fi
 
 work=$(mktemp -d /tmp/copy.XXXXXX)
 trap 'rm -rf "$work"' EXIT
-export TASK_OUTPUT_BYTES="" TASK_OUTPUT_WATERMARK=""
+export TASK_OUTPUT_BYTES="" TASK_OUTPUT_WATERMARK="" TASK_OUTPUT_COUNT=""
 
 fail() { # CLASS MESSAGE   (the message is ours, never provider text)
   jlog error copy_failed "error_class=$1" "detail=$2"
@@ -67,6 +68,7 @@ case $cls in
   CapabilityTooBroad) fail CapabilityTooBroad "the B2 key holds a capability outside its list, or is not restricted to $B2_BUCKET" ;;
   CapabilityUnknown) fail ConfigInvalid "b2_authorize_account did not answer in the expected (v4) shape" ;;
   ApiRefused) fail ApiRefused "b2_authorize_account refused the request itself (HTTP 400): an API version B2 no longer serves for this key?" ;;
+  CapExceeded) fail CapExceeded "B2 spending cap reached, backups stopped" ;;
   ConfigInvalid) fail ConfigInvalid "the B2 key is restricted to another bucket, or lacks writeFiles, listFiles or readFileRetentions" ;;
   *) fail "$cls" "b2_authorize_account refused or failed ($cls)" ;;
 esac
@@ -75,12 +77,16 @@ esac
 listing() { # OUT -> sets nothing; fails the run on a listing error
   local c
   c=$(list_all_versions "$B2_BUCKET" "" "$1")
-  [ "$c" = ok ] || fail "$c" "listing the bucket failed ($c)"
+  [ "$c" = ok ] || fail "$c" "$(capmsg "$c" "listing the bucket failed ($c)")"
 }
+capmsg() { if [ "$1" = CapExceeded ]; then echo "B2 spending cap reached, backups stopped"; else echo "$2"; fi; }
 listing "$work/before"
 bytes=$(bucket_bytes < "$work/before")
 TASK_OUTPUT_BYTES=$bytes
-tampered=$(delete_markers "$PREFIX" < "$work/before" | sort -u | wc -l | tr -d ' ')
+# Each delete marker judged by its own time (lib.sh, classify_markers): a lifecycle hide is counted, anything else is
+# tampering. The count goes to task_runs.output_count, on success and on failure alike.
+read -r _ hidden _ tampered < <(classify_markers "$PREFIX" < "$work/before")
+TASK_OUTPUT_COUNT=$hidden
 
 # 3. Which local backups go up: young enough to be locked for the full period, and not in the bucket under that
 #    name in any version. A name already there at another size is a mismatch to look at, never re-uploaded.
@@ -122,16 +128,16 @@ upload() { # LOCAL REMOTE_KEY ERRFILE
 for name in "${uploads[@]+"${uploads[@]}"}"; do
   upload "$BACKUP_DIR/$name" "$PREFIX$name" "$work/rclone.err"
   cls=$(classify_rclone $? "$work/rclone.err")
-  [ "$cls" = ok ] || fail "$cls" "uploading $name failed ($cls)"
+  [ "$cls" = ok ] || fail "$cls" "$(capmsg "$cls" "uploading $name failed ($cls)")"
   code=$(s3_request GET "$B2_BUCKET/$PREFIX$name?retention" "$work/ret.xml")
-  cls=$(classify_http "$code")
-  # An object with no retention answers 4xx (no lock configuration); only an unreachable B2 or a refused key is
-  # something other than "not locked".
+  cls=$(classify_s3 "$code" "$work/ret.xml")
+  # An object with no retention answers 4xx (no lock configuration); only an unreachable B2, a refused key or a
+  # reached spending cap is something other than "not locked".
   case $cls in
-    ok | Unreachable | AuthRefused) ;;
+    ok | Unreachable | AuthRefused | CapExceeded) ;;
     *) cls=NotLocked ;;
   esac
-  [ "$cls" = ok ] || fail "$cls" "reading the retention of $name failed ($cls)"
+  [ "$cls" = ok ] || fail "$cls" "$(capmsg "$cls" "reading the retention of $name failed ($cls)")"
   retention_ok "$work/ret.xml" "$(date +%s)" "$LOCK_DAYS" \
     || fail NotLocked "$name was uploaded but is not locked GOVERNANCE for $LOCK_DAYS days: check the bucket's default retention"
 done
@@ -145,13 +151,14 @@ for name in "${uploads[@]+"${uploads[@]}"}"; do
 done
 [ "$newest" -eq 0 ] || TASK_OUTPUT_WATERMARK=$newest
 
-# 6. A delete marker under the backup prefix: FlowDesk never makes one, so someone with a key (or the console)
-#    hid a backup. The locked version is still there for the rest of its 30 days; the owner hears now.
-[ "$tampered" -eq 0 ] || fail Tampered "$tampered object(s) under $PREFIX have a delete marker FlowDesk did not make"
+# 6. A delete marker under the backup prefix that is not B2's lifecycle hide (lib.sh, classify_markers): someone with a
+#    key (or the console) hid a backup early, or hid something that is not a backup. The locked version is still there
+#    for the rest of its 30 days; the owner hears now.
+[ "$tampered" -eq 0 ] || fail Tampered "$tampered object(s) under $PREFIX have a delete marker that is not a lifecycle hide"
 state=$(budget_state "$TASK_OUTPUT_BYTES" "$BUDGET")
 
 task_finish "$id" succeeded || jlog warning copy_bookkeeping_failed "detail=copy done but task_runs was not updated"
-jlog info copy_succeeded "uploaded=${#uploads[@]}" "bucket_bytes=$TASK_OUTPUT_BYTES" "budget=$state"
+jlog info copy_succeeded "uploaded=${#uploads[@]}" "bucket_bytes=$TASK_OUTPUT_BYTES" "budget=$state" "lifecycle_hidden=$hidden"
 [ "$state" = ok ] || jlog warning copy_budget_warn "bucket_bytes=$TASK_OUTPUT_BYTES" "budget_bytes=$BUDGET"
 
 # The external monitor hears about a verified copy. If these pings stop, it alerts: the missed-run signal, outside

@@ -52,8 +52,31 @@ check_no_second_base_image() {
   [ -z "$hits" ] || fail "second definition of the Python base image (use \$BASE_IMAGE from infra/base-image.sh): $hits"
 }
 
+# No database password as a command-line argument in the gate's own scripts (spec 2026-12-13 item 5, A7): it is passed
+# by name (-e PGPASSWORD). The smokes still build DSNs with it (not in this batch's scope; docs/BUILD-LOG.md 2026-12-13).
+check_no_password_argument() {
+  local hits
+  hits=$(grep -nE 'POSTGRES_PASSWORD\}?@|:\$\{?POSTGRES_PASSWORD' infra/ci-checks.sh infra/mutation-check.sh || true)
+  [ -z "$hits" ] || fail "a database password on a command line (pass it as -e PGPASSWORD):
+$hits"
+}
+
+# ci.yml's `report` job must wait for EVERY other job, or a scheduled failure in one it forgot would reach no one.
+check_report_needs_every_job() {
+  local jobs needs missing=""
+  jobs=$(awk '/^jobs:/ {j = 1; next} j && /^  [a-z0-9-]+:$/ {sub(/:$/, ""); print $1}' .github/workflows/ci.yml | grep -vx report)
+  needs=$(awk '/^  report:$/ {r = 1} r && /^    needs:/ {print; exit}' .github/workflows/ci.yml)
+  [ -n "$needs" ] || fail "ci.yml has no report job with needs"
+  for j in $jobs; do
+    [[ $needs =~ [\[\ ,]$j[],] ]] || missing+=" $j"
+  done
+  [ -z "$missing" ] || fail "ci.yml's report job does not wait for:$missing"
+}
+
 check_lint() {
   check_no_second_base_image
+  check_no_password_argument
+  check_report_needs_every_job
   check_locks_match
   in_python -- '
     pip install --quiet --require-hashes -r requirements-dev.lock
@@ -73,8 +96,12 @@ check_test() {
   local id network
   id=$(docker compose ps -q postgres)
   network=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' "$id")
-  in_python --network "$network" \
-    -e "DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}" -- '
+  # The password reaches the container by NAME only (-e PGPASSWORD), never as an argument: a docker run argument is
+  # visible to every process on the host (ps, the Docker API). asyncpg reads PGPASSWORD when the DSN carries none
+  # (backup fix batch, 2026-12-13; lint's check_no_password_argument keeps it so).
+  export PGPASSWORD="$POSTGRES_PASSWORD"
+  in_python --network "$network" -e PGPASSWORD \
+    -e "DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}@postgres:5432/${POSTGRES_DB}" -- '
     pip install --quiet --require-hashes -r requirements-dev.lock
     python -m pytest -p no:cacheprovider -W default --junitxml=/tmp/junit.xml
     # DB tests skip without DATABASE_URL, so a broken setup would otherwise pass with no DB coverage:

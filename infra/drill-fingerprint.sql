@@ -1,10 +1,13 @@
 -- IDEA-029 restore drill: a fingerprint of one database as of a cutoff instant (docs/BACKUP.md,
--- "The restore drill, step by step"). Run the SAME file on the laptop's live database and on the
--- desktop's restored one, with the backup's own UTC stamp as the cutoff; every line must match.
+-- "The restore drill, step by step"). Run the SAME file on the PC's live database (flowdesk) and on the
+-- laptop's restored one (flowdesk_drill), with the backup's NAME STAMP as the cutoff; every line must match.
+-- The name stamp, as an instant: flowdesk_20261210T152502Z.tar.age gives 2026-12-10T15:25:02Z. Not the
+-- manifest's created_utc, which is written after pg_dump ends (corrected 2026-12-13; it said laptop/desktop
+-- the wrong way round, docs/BUILD-LOG.md 2026-12-12 items c and d).
 --
 --   docker compose exec -T postgres psql -U flowdesk -d <db> -Atq -v cutoff=2026-11-20T08:00:03Z -f - < infra/drill-fingerprint.sql
 --
--- Why a cutoff: the laptop keeps writing after the dump. The observation tables are insert-only and
+-- Why a cutoff: the PC's live stack keeps writing after the dump. The observation tables are insert-only and
 -- carry ingested_at, so "rows ingested at or before the stamp" is exactly what the dump holds (the stamp
 -- is taken just before pg_dump starts; nothing is scheduled at the backup slot). The reference tables
 -- change only through the seed (symbols and mappings are fixed at 24). The md5 lines fingerprint values.

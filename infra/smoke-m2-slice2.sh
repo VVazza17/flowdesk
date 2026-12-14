@@ -7,6 +7,7 @@
 #   flowdesk-smoke    Object Lock on, DEFAULT retention GOVERNANCE 30 days; the writer may upload, list and read
 #                     retention, and nothing else (no delete, no bypass, no read); the reader may list and download.
 #   flowdesk-smoke-t  the same, for the tampering and budget cases, so they cannot spoil the main bucket.
+#   flowdesk-smoke-h  the same, for B2's lifecycle hide (2026-12-13): an old-named object hidden now is expected.
 #   flowdesk-open     NO lock, and the writer may delete: the probe must FAIL on it, and the copy must say NotLocked.
 # B2's own key check (b2_authorize_account) is stood in for by static JSON files on a tiny HTTP server, one per case,
 # each made from B2's REAL v4 answer (infra/backup/fixtures/b2-authorize-v4-write.json, captured 2026-12-01) changed
@@ -42,7 +43,7 @@ psql_pg() { docker compose exec -T postgres psql -X -q -U "$POSTGRES_USER" -v ON
 
 cleanup() {
   local rc=$?
-  docker rm -f "$STANDIN" "$AUTHSTUB" "$LOOP" "$LOOP-cfg" "$LOOP-tr" "$LOOP-lg" "$LOOP-al" > /dev/null 2>&1 || true
+  docker rm -f "$STANDIN" "$AUTHSTUB" "$LOOP" "$LOOP-cfg" "$LOOP-tr" "$LOOP-lg" "$LOOP-al" "$LOOP-ar" "$LOOP-cap" "$LOOP-off" > /dev/null 2>&1 || true
   for d in "$SCRATCH" "$RESTORED"; do psql_pg -d postgres -c "DROP DATABASE IF EXISTS $d WITH (FORCE)" > /dev/null 2>&1 || true; done
   if [ "$rc" -ne 0 ] && [ -s "$work/err.log" ]; then echo "--- last container stderr:" >&2; tail -n 20 "$work/err.log" >&2; fi
   rm -rf "$work"
@@ -99,6 +100,7 @@ docker compose run --rm --no-deps -T -v "$(winpath "$PWD/infra/backup/fixtures")
   ans() { jq --arg b "$1" --argjson c "$2" "$A.buckets[0].name = \$b | $A.capabilities = \$c" "$F" > "/www/$3"; }  # BUCKET CAPS FILE
   ans flowdesk-smoke "$W" write.json
   ans flowdesk-smoke-t "$W" write-t.json
+  ans flowdesk-smoke-h "$W" write-h.json
   ans flowdesk-open "$W" write-open.json
   ans flowdesk-smoke "$R" read.json
   ans flowdesk-smoke "$(jq -c ". + [\"deleteFiles\"]" <<< "$W")" toobroad.json
@@ -112,6 +114,10 @@ printf '#!/bin/sh\necho "Status: 401 Unauthorized"\necho "Content-type: applicat
 # B2's answer to v2 and v3 for the real key (MEASURED 2026-12-01, drill step A15): the body as B2 sent it.
 printf '#!/bin/sh\necho "Status: 400 Bad Request"\necho "Content-type: application/json"\necho\necho "{\\"code\\":\\"bad_request\\",\\"message\\":\\"This request is not currently supported on API version number 2\\",\\"status\\":400}"\n' > "$work/stub/www/cgi-bin/badreq"
 printf '#!/bin/sh\necho "Content-type: text/plain"\necho\necho ok\n' > "$work/stub/www/cgi-bin/hb"
+# B2's spending cap on b2_authorize_account: the DOCUMENTED body (not captured; infra/backup/fixtures/README.md), as is.
+cp infra/backup/fixtures/b2-cap-authorize-403.json "$work/stub/www/cap-body.json"
+chmod a+r "$work/stub/www/cap-body.json"
+printf '#!/bin/sh\necho "Status: 403 Forbidden"\necho "Content-type: application/json"\necho\ncat /www/cap-body.json\n' > "$work/stub/www/cgi-bin/cap"
 chmod 755 "$work/stub/www/cgi-bin/"*
 docker run -d --name "$AUTHSTUB" --network "$network" --network-alias authstub -v "$(winpath "$work/stub/www"):/www:ro" \
   alpine:3.23 sh -c 'apk add --no-cache busybox-extras > /dev/null && exec busybox-extras httpd -f -p 8080 -h /www -vv' > /dev/null
@@ -132,7 +138,7 @@ md5_b64() { local hex b="" i; hex=\$(printf '%s' "\$1" | md5sum | cut -c1-32); f
 sig=(--aws-sigv4 "aws:amz:us-east-1:s3" -u "$ROOT_KEY:$ROOT_SECRET")
 put() { local code; code=\$(curl -sS -o /tmp/r -w '%{http_code}' "\${sig[@]}" -X PUT "\$@"); case \$code in 2??) ;; *) echo "setup failed: \$code \$*" >&2; cat /tmp/r >&2; exit 1 ;; esac; }
 lock='<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>GOVERNANCE</Mode><Days>30</Days></DefaultRetention></Rule></ObjectLockConfiguration>'
-for b in flowdesk-smoke flowdesk-smoke-t; do
+for b in flowdesk-smoke flowdesk-smoke-t flowdesk-smoke-h; do
   put -H "x-amz-bucket-object-lock-enabled: true" "$EP/\$b"
   put -H "Content-MD5: \$(md5_b64 "\$lock")" --data-binary "\$lock" "$EP/\$b?object-lock"
   pol='{"Version":"2012-10-17","Statement":[
@@ -148,7 +154,7 @@ SETUPEOF
 docker compose run --rm --no-deps -T -v "$(winpath "$work/setup.sh"):/setup.sh:ro" --entrypoint bash backup /setup.sh \
   > "$work/setup.out" 2> "$work/err.log" || { cat "$work/setup.out" "$work/err.log" >&2; fail "stand-in setup failed"; }
 grep -qx setup-ok "$work/setup.out" || fail "stand-in setup did not finish"
-echo "ok: three buckets (two locked GOVERNANCE 30 days, one open), a writer and a reader"
+echo "ok: four buckets (three locked GOVERNANCE 30 days, one open), a writer and a reader"
 
 # Root-side reads of the stand-in, for the checks (the smoke does not trust the code it is checking).
 root_curl() { # PATH_AND_QUERY [extra curl args]
@@ -241,13 +247,40 @@ expect_copy "a key not restricted to the bucket" http://authstub:8080/unrestrict
 expect_copy "a refused key (401)" http://authstub:8080/cgi-bin/refused 76 AuthRefused
 expect_copy "a key restricted to two buckets, ours among them" http://authstub:8080/two-buckets.json 76 CapabilityTooBroad
 expect_copy "an answer in the old v2 shape" http://authstub:8080/v2-shape.json 78 ConfigInvalid
-expect_copy "authorize refuses the request (400, as B2 refused v2 and v3)" http://authstub:8080/cgi-bin/badreq 1 ApiRefused
+expect_copy "authorize refuses the request (400, as B2 refused v2 and v3): pages since 2026-12-13" http://authstub:8080/cgi-bin/badreq 76 ApiRefused
+expect_copy "B2's spending cap (403 with the documented cap body)" http://authstub:8080/cgi-bin/cap 76 CapExceeded
 expect_copy "an endpoint without https://" http://authstub:8080/write.json 78 ConfigInvalid -e B2_REGION= -e B2_ENDPOINT=s3.ca-east-006.backblazeb2.com
 expect_copy "a key for another bucket" http://authstub:8080/write-t.json 78 ConfigInvalid
 expect_copy "a bucket with no lock" http://authstub:8080/write-open.json 76 NotLocked -e B2_BUCKET=flowdesk-open
 expect_copy "a wrong secret on the S3 calls" http://authstub:8080/write.json 76 AuthRefused -e B2_APPLICATION_KEY=wrongsecretwrongsecret
 expect_copy "no such endpoint" http://authstub:8080/write.json 75 Unreachable -e B2_ENDPOINT=http://nosuchhost.invalid:7070
 expect_copy "the budget would be passed" http://authstub:8080/write.json 76 OverBudget -e BACKUP_BUDGET_BYTES=1000
+
+echo "== B2's lifecycle hide (a marker made 30+ days after the name's stamp) is counted and does not page; an early one does"
+# The stand-in cannot age an object, so root puts one whose NAME says 31 days ago and hides it now: age_at_hide is
+# 31 days, which is what B2's lifecycle rule produces (marker time minus name stamp; the amendment of 2026-12-13).
+oldkey=flowdesk/flowdesk_$(date -u -d "@$(($(date -u +%s) - 31 * 86400))" +%Y%m%dT%H%M%SZ).tar.age
+md5=$(printf old | python -c "import base64, hashlib, sys; print(base64.b64encode(hashlib.md5(sys.stdin.buffer.read()).digest()).decode())")
+root_curl "flowdesk-smoke-h/$oldkey" -X PUT -H "Content-MD5: $md5" --data-binary old -o /dev/null -w '%{http_code}' > "$work/old.code" || true
+grep -q '^200$' "$work/old.code" || fail "root could not put the old-named object (stand-in setup): $(cat "$work/old.code")"
+root_curl "flowdesk-smoke-h/$oldkey" -X DELETE -o /dev/null -w '%{http_code}' > "$work/hide.code" || true
+grep -q '^20[04]$' "$work/hide.code" || fail "root could not hide the old-named object (stand-in setup)"
+root_curl "flowdesk-smoke-h?versions&prefix=flowdesk/" | grep -q '<DeleteMarker>.*<LastModified>' \
+  || fail "the stand-in's delete marker has no LastModified (the copy would call it Tampered)"
+o=$(bk -e B2_BUCKET=flowdesk-smoke-h -e B2_AUTHORIZE_URL=http://authstub:8080/write-h.json -- bash -c '
+  mkdir -p /tmp/smoke; /opt/backup/run-backup.sh > /dev/null; /opt/backup/run-copy.sh; echo "exit=$?"; ls -1 /tmp/smoke' || true)
+printf '%s\n' "$o" | grep -q '^exit=0$' || { echo "$o" >&2; fail "a lifecycle hide must not fail the copy"; }
+printf '%s\n' "$o" | grep '"event":"copy_succeeded"' | grep -q '"lifecycle_hidden":"1"' || { echo "$o" >&2; fail "the copy should count one lifecycle hide"; }
+lc() { psql_pg -d "$SCRATCH" -c "select status || ' ' || coalesce(error_class, '-') || ' ' || coalesce(output_count::text, 'NULL') from task_runs where task_name = 'ops.backup_copy' order by started_at desc, id desc limit 1"; }
+[ "$(lc)" = "succeeded - 1" ] || fail "task_runs should hold the count on the copy's row (migration 0016), got: $(lc)"
+hname=$(printf '%s\n' "$o" | grep '\.tar\.age$' | head -1)
+root_curl "flowdesk-smoke-h/flowdesk/$hname" -X DELETE -o /dev/null -w '%{http_code}' > "$work/hide.code" || true
+grep -q '^20[04]$' "$work/hide.code" || fail "root could not hide the fresh object (stand-in setup)"
+o=$(bk -e B2_BUCKET=flowdesk-smoke-h -e B2_AUTHORIZE_URL=http://authstub:8080/write-h.json -- bash -c '
+  mkdir -p /tmp/smoke; /opt/backup/run-backup.sh > /dev/null; /opt/backup/run-copy.sh; echo "exit=$?"' || true)
+printf '%s\n' "$o" | grep -q '^exit=76$' || { echo "$o" >&2; fail "a hide at age 0 beside a lifecycle hide should still be Tampered (exit 76)"; }
+[ "$(lc)" = "failed Tampered 1" ] || fail "the tampered run should still record the one lifecycle hide, got: $(lc)"
+echo "ok: a hide at 31 days is lifecycle_hidden (exit 0, counted 1); a hide at age 0 beside it is Tampered (exit 76, still counted 1)"
 
 echo "== a delete marker under the backup prefix is tampering: uploads still go up, then the run fails and pages"
 o=$(bk -e B2_BUCKET=flowdesk-smoke-t -e B2_AUTHORIZE_URL=http://authstub:8080/write-t.json -- bash -c '
@@ -327,7 +360,7 @@ echo "== the scheduler catches up by itself, uploads, and pings the monitor"
 docker rm -f "$LOOP" > /dev/null 2>&1 || true
 docker compose run -d --name "$LOOP" --no-deps -T -e "PGDATABASE=$SCRATCH" -e BACKUP_DIR=/tmp/smoke \
   -e B2_BUCKET=flowdesk-smoke -e "B2_ENDPOINT=$EP" -e B2_REGION=us-east-1 -e "B2_KEY_ID=$W_ID" -e "B2_APPLICATION_KEY=$W_SECRET" \
-  -e B2_AUTHORIZE_URL=http://authstub:8080/write.json -e BACKUP_AT=00:00 \
+  -e B2_AUTHORIZE_URL=http://authstub:8080/write.json -e BACKUP_AT=00:00 -e BACKUP_SCHEDULER_ENABLED=true \
   -e BACKUP_TICK_SECONDS=1 -e BACKUP_RETRY_SECONDS=2 -e BACKUP_RETRY_CAP_SECONDS=2 \
   -e BACKUP_PING_URL=http://authstub:8080/ping backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
 deadline=$((SECONDS + 90))
@@ -345,14 +378,19 @@ docker rm -f "$LOOP" > /dev/null
 echo "ok: backed up once, uploaded, pinged the monitor"
 
 echo "== an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does"
-docker rm -f "$LOOP-al" "$LOOP-tr" > /dev/null 2>&1 || true
+docker rm -f "$LOOP-al" "$LOOP-tr" "$LOOP-ar" "$LOOP-cap" > /dev/null 2>&1 || true
 al_env=(--no-deps -T -e "PGDATABASE=$SCRATCH" -e BACKUP_DIR=/tmp/smoke -e B2_BUCKET=flowdesk-smoke -e "B2_ENDPOINT=$EP" -e B2_REGION=us-east-1
-  -e "B2_KEY_ID=$W_ID" -e "B2_APPLICATION_KEY=$W_SECRET" -e BACKUP_AT=00:00 -e BACKUP_TICK_SECONDS=1
+  -e "B2_KEY_ID=$W_ID" -e "B2_APPLICATION_KEY=$W_SECRET" -e BACKUP_AT=00:00 -e BACKUP_TICK_SECONDS=1 -e BACKUP_SCHEDULER_ENABLED=true
   -e BACKUP_RETRY_SECONDS=2 -e BACKUP_RETRY_CAP_SECONDS=2 -e BACKUP_RETRY_LONG_CAP_SECONDS=2)
 docker compose run -d --name "$LOOP-al" "${al_env[@]}" -e B2_AUTHORIZE_URL=http://authstub:8080/toobroad.json \
   -e BACKUP_PING_URL=http://authstub:8080/cgi-bin/hb/al backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
 docker compose run -d --name "$LOOP-tr" "${al_env[@]}" -e B2_AUTHORIZE_URL=http://authstub:8080/write.json -e B2_ENDPOINT=http://nosuchhost.invalid:7070 \
   -e BACKUP_PING_URL=http://authstub:8080/cgi-bin/hb/tr backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
+# 2026-12-13: a 400 from authorize (ApiRefused) and B2's spending cap (CapExceeded) page too, once each.
+docker compose run -d --name "$LOOP-ar" "${al_env[@]}" -e B2_AUTHORIZE_URL=http://authstub:8080/cgi-bin/badreq \
+  -e BACKUP_PING_URL=http://authstub:8080/cgi-bin/hb/ar backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
+docker compose run -d --name "$LOOP-cap" "${al_env[@]}" -e B2_AUTHORIZE_URL=http://authstub:8080/cgi-bin/cap \
+  -e BACKUP_PING_URL=http://authstub:8080/cgi-bin/hb/cap backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
 sleep 20
 stub=$(docker logs "$AUTHSTUB" 2>&1)
 n_al=$(docker logs "$LOOP-al" 2>&1 | grep -c '"event":"copy_failed".*"error_class":"CapabilityTooBroad"' || true)
@@ -363,7 +401,15 @@ n_sig=$(printf '%s\n' "$stub" | grep -c 'url:/cgi-bin/hb/al/fail' || true)
 [ "$n_sig" = "1" ] || { printf '%s\n' "$stub" | tail -n 20 >&2; fail "$n_al alert failures should have signalled the monitor exactly once, got $n_sig"; }
 ! printf '%s\n' "$stub" | grep -q 'url:/cgi-bin/hb/tr' || fail "a transient failure reached the monitor"
 docker logs "$LOOP-al" 2>&1 | grep -q '"event":"copy_fail_signalled".*"error_class":"CapabilityTooBroad"' || fail "the signal should name the class"
-docker rm -f "$LOOP-al" "$LOOP-tr" > /dev/null
+for c in ar:ApiRefused cap:CapExceeded; do
+  n=$(docker logs "$LOOP-${c%%:*}" 2>&1 | grep -c "\"event\":\"copy_failed\".*\"error_class\":\"${c#*:}\"" || true)
+  [ "$n" -ge 2 ] || { docker logs "$LOOP-${c%%:*}" 2>&1 | tail -n 12 >&2; fail "the ${c#*:} loop should have failed at least twice in 20 s, got $n"; }
+  s=$(printf '%s\n' "$stub" | grep -c "url:/cgi-bin/hb/${c%%:*}/fail" || true)
+  [ "$s" = "1" ] || fail "$n ${c#*:} failures should have signalled the monitor exactly once, got $s"
+  docker logs "$LOOP-${c%%:*}" 2>&1 | grep -q "\"event\":\"copy_fail_signalled\".*\"error_class\":\"${c#*:}\"" || fail "the signal should name ${c#*:}"
+  echo "ok: $n ${c#*:} failures, exactly 1 signal to the monitor"
+done
+docker rm -f "$LOOP-al" "$LOOP-tr" "$LOOP-ar" "$LOOP-cap" > /dev/null
 echo "ok: $n_al CapabilityTooBroad failures, exactly 1 signal to the monitor; $n_tr Unreachable failures, none"
 
 echo "== each failure is retried as it deserves: transient soon, alerts slowly, configuration not at all"
@@ -371,12 +417,12 @@ for c in "$LOOP-cfg" "$LOOP-tr" "$LOOP-lg"; do docker rm -f "$c" > /dev/null 2>&
 loop_env=(--no-deps -T -e "PGDATABASE=$SCRATCH" -e BACKUP_DIR=/tmp/smoke -e B2_BUCKET=flowdesk-smoke -e "B2_ENDPOINT=$EP" -e B2_REGION=us-east-1
   -e "B2_KEY_ID=$W_ID" -e "B2_APPLICATION_KEY=$W_SECRET" -e B2_AUTHORIZE_URL=http://authstub:8080/write.json
   -e BACKUP_AT=00:00 -e BACKUP_TICK_SECONDS=1 -e BACKUP_RETRY_SECONDS=2 -e BACKUP_RETRY_CAP_SECONDS=2 -e BACKUP_RETRY_LONG_CAP_SECONDS=600)
-docker compose run -d --name "$LOOP-cfg" "${loop_env[@]}" \
+docker compose run -d --name "$LOOP-cfg" "${loop_env[@]}" -e BACKUP_SCHEDULER_ENABLED=true \
   -v "$(winpath "$work/k/placeholder.txt"):/placeholder:ro" -e BACKUP_RECIPIENTS_FILE=/placeholder \
   backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
-docker compose run -d --name "$LOOP-tr" "${loop_env[@]}" -e B2_ENDPOINT=http://nosuchhost.invalid:7070 \
+docker compose run -d --name "$LOOP-tr" "${loop_env[@]}" -e BACKUP_SCHEDULER_ENABLED=true -e B2_ENDPOINT=http://nosuchhost.invalid:7070 \
   backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
-docker compose run -d --name "$LOOP-lg" "${loop_env[@]}" -e B2_AUTHORIZE_URL=http://authstub:8080/cgi-bin/refused \
+docker compose run -d --name "$LOOP-lg" "${loop_env[@]}" -e BACKUP_SCHEDULER_ENABLED=true -e B2_AUTHORIZE_URL=http://authstub:8080/cgi-bin/refused \
   backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
 sleep 16
 n_cfg=$(docker logs "$LOOP-cfg" 2>&1 | grep -c '"event":"backup_failed"' || true)
@@ -389,6 +435,20 @@ for c in "$LOOP-cfg" "$LOOP-tr" "$LOOP-lg"; do docker rm -f "$c" > /dev/null; do
 [ "$n_tr" -ge 5 ] || fail "transient failure: wanted at least 5 attempts in 16 s at a 2 s cap, got $n_tr"
 [ "$n_lg" -ge 2 ] && [ "$n_lg" -le 4 ] || fail "alert (long-cap) failure: wanted 2 to 4 attempts in 16 s (2, 4, 8 s backoff), got $n_lg"
 echo "ok: in 16 s a missing key was tried $n_cfg time, an unreachable B2 $n_tr times, a refused key $n_lg times"
+
+echo "== without BACKUP_SCHEDULER_ENABLED=true the scheduler never runs: one skipped row, then it idles (Kyle, 2026-12-13)"
+docker rm -f "$LOOP-off" > /dev/null 2>&1 || true
+docker compose run -d --name "$LOOP-off" "${loop_env[@]}" -e BACKUP_SCHEDULER_ENABLED=TRUE \
+  backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
+sleep 8
+off=$(docker logs "$LOOP-off" 2>&1)
+printf '%s\n' "$off" | grep -q '"event":"backup_scheduler_disabled"' || { printf '%s\n' "$off" >&2; fail "the disabled scheduler should say so"; }
+! printf '%s\n' "$off" | grep -q '"event":"backup_started"\|"event":"backup_succeeded"\|"event":"copy_' || fail "a disabled scheduler ran a backup"
+docker inspect -f '{{.State.Running}}' "$LOOP-off" | grep -q true || fail "the disabled scheduler should idle, not exit (unless-stopped would restart it)"
+[ "$(psql_pg -d "$SCRATCH" -c "select status || ' ' || error_class from task_runs where task_name = 'ops.backup' order by started_at desc, id desc limit 1")" = "skipped SchedulerDisabled" ] \
+  || fail "the disabled scheduler should leave one skipped SchedulerDisabled row"
+docker rm -f "$LOOP-off" > /dev/null
+echo "ok: 'TRUE' is not 'true': disabled, one skipped row, idling, no backup"
 
 echo "== no bucket configured: the copy is recorded as skipped, never as a success"
 bk -e B2_BUCKET= -- bash -c 'mkdir -p /tmp/smoke; /opt/backup/run-backup.sh >/dev/null; /opt/backup/run-copy.sh; echo "exit=$?"' > "$work/nc.out" || true

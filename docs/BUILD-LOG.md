@@ -5053,3 +5053,66 @@ laptop are deleted.
   laptop.
 - **(e) Optional:** set an explicit compose project name to silence the warning "project has been loaded without an explicit name from a
   symlink" (first line of the probe's evidence file).
+
+
+### 2026-12-13 — Backup fix batch built (spec `docs/specs/2026-12-13-backup-fix-batch.md`, amended at plan approval). Not deployed
+
+The first slice under the spec-driven review rhythm (CLAUDE.md, "Review rhythm"). Kyle approved the plan with six amendments, recorded in
+the spec under "Amendments"; where they differ from the spec, they govern. **Built, tested, committed; NOT deployed** (deploying is Kyle's
+step: the commands are in the batch's report and below).
+
+**What was built, by spec item:**
+1. **Lifecycle hide vs tampering** (amendment 1). Each delete marker under `flowdesk/` is judged by **its own** `LastModified`, never by
+   now: `age_at_hide = marker time - the upload stamp in the object's name`. `lifecycle_hidden` iff the name is exactly
+   `flowdesk_<YYYYMMDDTHHMMSSZ>[.r<N>].tar.age` directly under the prefix, the stamp survives a round trip through `date`, and
+   `age_at_hide >= 30d00h00m` (`LIFECYCLE_HIDE_MIN_DAYS=30`); everything else `Tampered`. A key with both kinds counts as tampered. `probe/`
+   is ignored. The count is `task_runs.output_count` (migration 0016) and `/health/data` `copy.lifecycle_hidden`.
+2. **`CapExceeded` from the response body**, on all three paths (`b2_authorize_account`, S3 listing/retention, rclone), exit 76 and `/fail`.
+   Pattern `cap_exceeded|cap exceeded`, any case, read only on a refusal (401/403). Fixture labels (`infra/backup/fixtures/README.md`):
+   authorize body "documented, not captured"; S3 and rclone bodies "ASSUMED: neither documented nor captured" (amendment 2: B2's S3 API
+   documents no cap error at all). A refusal matching no cap words still pages, as `AuthRefused`: tested in the self-test and the smoke.
+3. **`ApiRefused` pages** (exit 76, `/fail` once), as decided 2026-12-02.
+4. **Startup ordering.** Compose: `backup` `depends_on: postgres: service_healthy`. In the scripts: `wait_for_postgres` (up to
+   `BACKUP_PG_WAIT_SECONDS`, default 300) before writing the row; exit **73** (`EX_NOBOOK`, retried on the short cap) if it never answers.
+   The scheduler counts 73s per step; the third in a row POSTs `BookkeepingFailed` to `/fail` once; the next row records the count
+   (`task_runs.bookkeeping_misses`, `/health/data` per step).
+5. **No password on the gate's command lines.** `ci-checks.sh test` and `mutation-check.sh` pass `-e PGPASSWORD` by name and a DSN
+   without the password (asyncpg falls back to `PGPASSWORD`); lint's `check_no_password_argument` keeps it so. **Not in scope, still
+   true:** the smokes (`smoke-slice3/4/9`, `smoke-m2-slice2/3`) and compose's `migrate` service still put the password in a DSN.
+6. **The scheduler needs `BACKUP_SCHEDULER_ENABLED=true`** in that machine's `.env`; otherwise one `skipped` row (`SchedulerDisabled`,
+   shown as `not_configured`) and it idles (exiting would only be restarted). Fixes 2026-12-12 item (a).
+7. **A scheduled CI failure reaches Kyle:** ci.yml's `report` job (schedule only, `needs` every job, lint checks the list) pings
+   `CI_SCHEDULED_PING_URL` on success and `/fail` on any failed or cancelled job; a missing secret turns it red (amendment 5).
+8. **BACKUP.md:** Git Bash forms (`MSYS_NO_PATHCONV=1`, split lines), Part C step 6's cutoff is the name stamp, the retry table and alert
+   list, the opt-in, lifecycle hides. `drill-fingerprint.sql`'s header: PC live, laptop restored, name stamp. Items (b), (c), (d) of
+   2026-12-12. Item (e), the compose project-name warning, was optional and is not done.
+
+**Evidence:**
+- Self-test in the backup image (busybox): 220 assertions pass, including every amended boundary (29d23h59m Tampered, 30d00h00m hidden,
+  malformed Tampered, made at 5d and checked at 40d still Tampered, the rule-9 two-key cases in both orders).
+- `bash infra/mutation-check.sh b2-shell`: **55/55 caught** (`docs/evidence/2026-12-13-b2-shell-mutation-check.txt`), among them "the
+  marker is judged by NOW" and the threshold (`-gt`, 29, 31, hours). One equivalent mutant was removed, not counted: "the stamp's Z
+  optional" survives because the round trip already requires the Z (measured: it survived; reason in `mutations.sh`).
+- `bash infra/mutation-check.sh b2-backup`: **16/16 caught** (`docs/evidence/2026-12-13-b2-backup-mutation-check.txt`), six new: each count
+  read from its own task's newest row, and 0016's downgrade.
+- **A6:** `bash infra/smoke-backup-startup.sh` passed on this PC, 2026-12-13, in its own compose project `flowdesk-a6smoke` (its own
+  Postgres, env file and ports; amendment 4). A run started with that Postgres stopped waited, then wrote exactly one succeeded row
+  once Postgres was up (0 misses); with it down, five misses in a row gave one `BookkeepingFailed` signal, and the next row recorded
+  `bookkeeping_misses=5`; `up -d backup` started Postgres first. Cleanup left no container, volume, network or image of that project;
+  the `flowdesk` stack ran throughout, untouched. Also runs in CI (`backup-offbox`).
+- **versitygw lists a delete marker's `LastModified`** (MEASURED 2026-12-13, a throwaway container: `<LastModified>...Z</LastModified>`,
+  no milliseconds), so the stand-in exercises the lifecycle path: `smoke-m2-slice2.sh` hides an object named 31 days old (lifecycle,
+  exit 0, counted 1) and a fresh one beside it (Tampered, exit 76, still counted 1).
+- **`smoke-m2-slice2.sh` was NOT run on this PC:** it starts with `docker compose up -d --build`, which would recreate the live stack
+  and apply 0016 to the running database, which amendment 3 forbids. It runs in CI.
+
+**The first real hide is a measurement (amendment 1).** Around 2027-01-01..03 B2 hides the first backup uploaded under `flowdesk/`.
+Record its `age_at_hide` here (marker time from the B2 console or the read key's listing, minus the name stamp). **If it is under 30
+days, the assumption is falsified:** stop, flag it, and count it (CLAUDE.md rule 10). Do not lower the threshold to silence the page.
+Until then "a lifecycle hide is listed as a delete marker, at day 31" is ASSUMED.
+
+**The falsified count stays six.** Nothing measured in this batch contradicted a plan number.
+
+**Deploy (Kyle):** first `BACKUP_SCHEDULER_ENABLED=true` in this PC's `.env` (without it the rebuilt `backup` idles and the 36-hour
+monitor pages); then rebuild and start the stack (the `migrate` service applies 0016); then make the CI check on healthchecks.io and
+`gh secret set CI_SCHEDULED_PING_URL`.

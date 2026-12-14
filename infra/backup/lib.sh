@@ -86,9 +86,13 @@ next_delay() {
 #   75 EX_TEMPFAIL  a retry soon can change the outcome (the network or B2 is back; Postgres finishes restarting)
 #   76 EX_ALERT     something the owner must hear about NOW: a refused key, a key holding capabilities it must not
 #                   have, an upload that is not locked, a delete marker FlowDesk did not make, the bucket over
-#                   budget. Retried like any long-cap failure; the scheduler POSTs to the monitor's /fail once per
-#                   occurrence (backup-loop.sh), since each attempt is a new process and cannot remember it did.
+#                   budget, B2's spending cap reached, B2 refusing the API request itself. Retried like any long-cap
+#                   failure; the scheduler POSTs to the monitor's /fail once per occurrence (backup-loop.sh), since
+#                   each attempt is a new process and cannot remember it did.
 #   78 EX_CONFIG    no number of attempts fixes it: a file nobody has edited, a setting nobody has changed
+#   73 EX_NOBOOK    the run could not write its task_runs row (Postgres did not answer within the wait), so it did
+#                   nothing. Retried like a transient failure; three in a row page (bookkeeping_alert_due).
+EX_NOBOOK=73
 EX_TRANSIENT=75
 EX_ALERT=76
 EX_CONFIG=78
@@ -96,13 +100,14 @@ EX_CONFIG=78
 # Which exit code a failure class gets.   exit_code_for_class CLASS
 # DECISION: split by whether a retry can help, and by whether it pages. Only an unreachable or unavailable
 # destination is transient. Configuration is NoRecipient, ConfigInvalid, BadDatabaseName. The alert classes
-# (AuthRefused, CapabilityTooBroad, NotLocked, Tampered, OverBudget) page at once and back off to the long cap: the
-# fix is made in Backblaze's console, which this machine cannot see, so it keeps trying, slowly, and a container
-# restart tries at once. Everything else (DumpFailed, UploadFailed, SizeMismatch, ...) takes the long cap.
+# (AuthRefused, CapabilityTooBroad, NotLocked, Tampered, OverBudget, CapExceeded, ApiRefused) page at once and back
+# off to the long cap: the fix is made in Backblaze's console or in this code, which a retry cannot do, so it keeps
+# trying, slowly, and a container restart tries at once. ApiRefused pages since 2026-12-02 (Kyle: a refused API
+# version never recovers by retrying). Everything else (DumpFailed, UploadFailed, SizeMismatch, ...) takes the long cap.
 exit_code_for_class() {
   case $1 in
     Unreachable | Unavailable) echo "$EX_TRANSIENT" ;;
-    AuthRefused | CapabilityTooBroad | NotLocked | Tampered | OverBudget) echo "$EX_ALERT" ;;
+    AuthRefused | CapabilityTooBroad | NotLocked | Tampered | OverBudget | CapExceeded | ApiRefused) echo "$EX_ALERT" ;;
     NoRecipient | ConfigInvalid | BadDatabaseName) echo "$EX_CONFIG" ;;
     *) echo 1 ;;
   esac
@@ -152,6 +157,86 @@ classify_http() {
   esac
 }
 
+# --- B2's spending cap (CapExceeded; Kyle, 2026-11-27; built 2026-12-13) ------------------------------------------
+#
+# A reached cap is a refusal (403) like a bad key, but it is not the key: it is decided from the response BODY, on
+# every path. Only a 401/403 is ever examined, and a refusal that matches no cap pattern stays AuthRefused, which
+# pages the same way (exit 76): a wrong guess here can only mislabel a page, never silence one.
+# What is known (Backblaze's docs, read 2026-12-13; NONE captured from the real service):
+#   native JSON "code"  transaction_cap_exceeded (b2_authorize_account, b2_list_file_versions), download_cap_exceeded,
+#                       cap_exceeded (b2_upload_file): DOCUMENTED, not captured. storage_cap_exceeded: in no page read,
+#                       ASSUMED.
+#   S3 XML / rclone     B2's S3 API documents NO cap error. "cap_exceeded" in a <Code>, or "cap exceeded" in the
+#                       message (the native messages' wording, "Transaction cap exceeded", "Usage cap exceeded"), is
+#                       ASSUMED: neither documented nor captured. Replace it with the real text when one is seen.
+CAP_PATTERN='cap_exceeded|cap exceeded'
+
+# Is this refusal body a spending cap?   body_says_cap FILE
+body_says_cap() { grep -Eqi "$CAP_PATTERN" "$1" 2> /dev/null; }
+
+# An S3 answer, judged by its code and (for a refusal) its body.   classify_s3 CODE BODYFILE
+classify_s3() {
+  local cls
+  cls=$(classify_http "$1")
+  if [ "$cls" = AuthRefused ] && body_says_cap "$2"; then cls=CapExceeded; fi
+  echo "$cls"
+}
+
+# --- delete markers: B2's lifecycle hides vs tampering (Kyle, 2026-11-27; amended 2026-12-13) ---------------------
+#
+# The bucket's lifecycle rule hides each backup 31 days after upload; B2's S3 API lists a hide as a delete marker
+# (ASSUMED from the docs; the first real one, about 2027-01-01, is a measurement: docs/BUILD-LOG.md). FlowDesk itself
+# never makes one under the backup prefix. A marker is judged by ITS OWN time, never by now (Kyle's amendment
+# 2026-12-13: judged by now, an early tamper would turn into a "lifecycle hide" once 31 days had passed):
+#   age_at_hide = the marker's LastModified - the upload stamp in the object's own name
+#   lifecycle_hidden  the name is exactly flowdesk_<YYYYMMDDTHHMMSSZ>[.r<N>].tar.age directly under the prefix, the
+#                     stamp is a real instant (it survives a round trip through date), and age_at_hide >= 30 days
+#                     (B2's daily lifecycle batch has about 16 h of margin; a hide inside the 30-day lock is caught)
+#   Tampered          everything else: a younger hide, a malformed or foreign name, a marker without a time
+# Markers outside the prefix (verify-destination.sh hides its own probe under probe/) are neither: not counted here.
+LIFECYCLE_HIDE_MIN_DAYS=30
+
+# The upload instant of a backup object's own name, strictly: the exact pattern, and a stamp that is a real instant.
+#   strict_stamp_epoch NAME   (NAME is the part of the key after the prefix)
+strict_stamp_epoch() {
+  local s e
+  [[ $1 =~ ^flowdesk_([0-9]{8}T[0-9]{6}Z)(\.r[0-9]+)?\.tar\.age$ ]] || return 1
+  s=${BASH_REMATCH[1]}
+  e=$(date -u -d "${s:0:4}-${s:4:2}-${s:6:2} ${s:9:2}:${s:11:2}:${s:13:2}" +%s 2> /dev/null) || return 1
+  [ "$(date -u -d "@$e" +%Y%m%dT%H%M%SZ)" = "$s" ] || return 1
+  echo "$e"
+}
+
+# An S3 LastModified (2026-12-01T12:34:56.000Z) as epoch seconds.   s3_time_epoch TEXT
+s3_time_epoch() {
+  [[ $1 =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$ ]] || return 1
+  date -u -d "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}" +%s 2> /dev/null
+}
+
+# One delete marker's verdict: lifecycle_hidden or Tampered.   judge_marker PREFIX KEY LASTMODIFIED
+judge_marker() {
+  local rest s m
+  rest=${2#"$1"}
+  s=$(strict_stamp_epoch "$rest") || { echo Tampered; return 0; }
+  m=$(s3_time_epoch "$3") || { echo Tampered; return 0; }
+  if [ $((m - s)) -ge $((LIFECYCLE_HIDE_MIN_DAYS * 86400)) ]; then echo lifecycle_hidden; else echo Tampered; fi
+}
+
+# Every delete marker under PREFIX in a parsed listing, judged one by one, counted in distinct keys. A key with any
+# tampered marker counts as tampered, never as hidden. Prints "lifecycle_hidden N tampered M".
+#   classify_markers PREFIX < parsed-listing
+classify_markers() {
+  local p=$1 kind key _v _l lm t="" h="" n_t n_h
+  while read -r kind key _v _l lm; do
+    [ "$kind" = D ] || continue
+    [ "${key#"$p"}" != "$key" ] || continue
+    if [ "$(judge_marker "$p" "$key" "$lm")" = Tampered ]; then t+="$key"$'\n'; else h+="$key"$'\n'; fi
+  done
+  n_t=$(printf '%s' "$t" | sort -u | grep -c . || true)
+  n_h=$( (printf '%s' "$h" | sort -u; printf '%s' "$t" | sort -u; printf '%s' "$t" | sort -u) | sort | uniq -u | grep -c . || true)
+  echo "lifecycle_hidden $n_h tampered $n_t"
+}
+
 # What an rclone failure was, from its exit code and stderr (a file). Unrecognised text is UploadFailed (the long
 # cap), never a confident wrong class.   classify_rclone RC ERRFILE
 classify_rclone() {
@@ -159,7 +244,8 @@ classify_rclone() {
   [ "$rc" -ne 0 ] || { echo ok; return 0; }
   [ "$rc" -ne 124 ] || { echo Unreachable; return 0; }   # our own timeout
   if grep -Eq 'StatusCode: 40[13]|SignatureDoesNotMatch|InvalidAccessKeyId|AccessDenied|api error Forbidden' "$file" 2> /dev/null; then
-    echo AuthRefused
+    # A refusal: a spending cap only if the text says so (CAP_PATTERN, ASSUMED for rclone's wording), else the key.
+    if body_says_cap "$file"; then echo CapExceeded; else echo AuthRefused; fi
   elif grep -Eq 'dial tcp|no such host|connection refused|i/o timeout|TLS handshake timeout|context deadline exceeded|StatusCode: (429|5[0-9][0-9])' "$file" 2> /dev/null; then
     echo Unreachable
   else
@@ -169,20 +255,21 @@ classify_rclone() {
 
 # The version listing of an S3 ListObjectVersions answer, one line per entry:
 #   V <key> <size> <versionId> <isLatest>      a stored version
-#   D <key> <versionId> <isLatest>             a delete marker (B2: a "hide")
+#   D <key> <versionId> <isLatest> <lastModified>   a delete marker (B2: a "hide"); "-" when it has no time
 # and, last, "T <true|false> <nextKeyMarker> <nextVersionIdMarker>" for paging. Keys are FlowDesk's own names
 # (letters, digits, _ . / -), so plain text extraction is enough; a key with XML escapes would print escaped.
 #   parse_versions FILE
 parse_versions() {
   tr '<' '\n' < "$1" | awk -F'>' '
     $1 == "Version"           { kind = "V"; k = ""; s = ""; v = ""; l = ""; next }
-    $1 == "DeleteMarker"      { kind = "D"; k = ""; v = ""; l = ""; next }
+    $1 == "DeleteMarker"      { kind = "D"; k = ""; v = ""; l = ""; m = ""; next }
     $1 == "/Version"          { print "V", k, s, v, l; kind = ""; next }
-    $1 == "/DeleteMarker"     { print "D", k, v, l; kind = ""; next }
+    $1 == "/DeleteMarker"     { print "D", k, v, l, (m == "" ? "-" : m); kind = ""; next }
     kind != "" && $1 == "Key"       { k = $2 }
     kind != "" && $1 == "Size"      { s = $2 }
     kind != "" && $1 == "VersionId" { v = $2 }
     kind != "" && $1 == "IsLatest"  { l = $2 }
+    kind != "" && $1 == "LastModified" { m = $2 }
     kind == "" && $1 == "IsTruncated"         { t = $2 }
     kind == "" && $1 == "NextKeyMarker"       { nk = $2 }
     kind == "" && $1 == "NextVersionIdMarker" { nv = $2 }
@@ -201,7 +288,7 @@ list_all_versions() {
     [ -z "$km" ] || q+="&key-marker=$km"
     [ -z "$vm" ] || q+="&version-id-marker=$vm"
     code=$(s3_request GET "$q" "$page")
-    cls=$(classify_http "$code")
+    cls=$(classify_s3 "$code" "$page")
     if [ "$cls" != ok ]; then rm -f "$page" "$page.p"; echo "$cls"; return 0; fi
     parse_versions "$page" > "$page.p"
     grep -v '^T ' "$page.p" >> "$out"
@@ -219,8 +306,8 @@ list_all_versions() {
 #   bucket_bytes < parsed-listing
 bucket_bytes() { awk '$1 == "V" { n += $3 } END { printf "%d\n", n }'; }
 
-# Delete markers under PREFIX. FlowDesk never makes one there, so any is tampering (or a person in the console).
-#   delete_markers PREFIX < parsed-listing
+# Delete markers under PREFIX, unjudged (fetch-b2.sh notes them on restore). run-copy.sh judges them with
+# classify_markers: a lifecycle hide is expected there since 2026-12-13.   delete_markers PREFIX < parsed-listing
 delete_markers() { awk -v p="$1" '$1 == "D" && index($2, p) == 1 { print $2 }'; }
 
 # The bucket against B2's always-free 10 GB (Kyle, 2026-11-25): ok, warn from 80%, over from 95%. The same numbers
@@ -307,11 +394,14 @@ B2_AUTHORIZE_DEFAULT=https://api.backblazeb2.com/b2api/v4/b2_authorize_account
 
 # What an answer from b2_authorize_account was.   classify_authorize CODE
 # A 400 is ApiRefused: B2 refusing the request itself, as it refused v2 and v3 for this key. It used to fall through
-# to the generic S3Failed, which named nothing (drill step A15, 2026-12-01). Every other code is classify_http's.
+# to the generic S3Failed, which named nothing (drill step A15, 2026-12-01); it pages since 2026-12-02. A 401/403 whose
+# body names a spending cap (transaction_cap_exceeded is DOCUMENTED for this call, not captured) is CapExceeded. The
+# status decides first, so a 400 with a cap-like body stays ApiRefused. Every other code is classify_http's.
+#   classify_authorize CODE [BODYFILE]
 classify_authorize() {
   case $1 in
     400) echo ApiRefused ;;
-    *) classify_http "$1" ;;
+    *) classify_s3 "$1" "${2:-/dev/null}" ;;
   esac
 }
 
@@ -322,7 +412,7 @@ check_key() {
   out=$(mktemp)
   code=$(printf 'user = "%s:%s"\n' "$S3_KEY_ID" "$S3_SECRET" |
     curl -sS -K - -o "$out" -w '%{http_code}' -m 30 "${B2_AUTHORIZE_URL:-$B2_AUTHORIZE_DEFAULT}" 2> /dev/null || true)
-  cls=$(classify_authorize "$code")
+  cls=$(classify_authorize "$code" "$out")
   if [ "$cls" = ok ]; then judge_capabilities "$out" "$1" "$2"; else echo "$cls"; fi
   rm -f "$out"
 }
@@ -356,7 +446,7 @@ fail_ping_url() {
 #   78: not retried before the next scheduled slot (one row a day, not one every few hours). Held in the
 #       scheduler's memory only, so restarting the container, which is also how a changed key or setting is
 #       picked up, tries again at once. Nothing is persisted.
-#   75: backs off 15, 30, ... up to TRANSIENT_CAP.
+#   75, and 73 (no row could be written): back off 15, 30, ... up to TRANSIENT_CAP.
 #   else: the same, up to LONG_CAP.
 # A delay already above the cap in force is brought down to it, so a short-cap failure after long waits does
 # not inherit them.
@@ -367,7 +457,7 @@ retry_plan() {
     return 0
   fi
   limit=$long
-  [ "$rc" -ne "$EX_TRANSIENT" ] || limit=$cap
+  [ "$rc" -ne "$EX_TRANSIENT" ] && [ "$rc" -ne "$EX_NOBOOK" ] || limit=$cap
   wait=$delay
   [ "$wait" -le "$limit" ] || wait=$limit
   echo "$((now + wait)) $(next_delay "$wait" "$base" "$limit")"
@@ -444,6 +534,32 @@ prune_dir() {
 
 psqlc() { psql -X -q -t -A -v ON_ERROR_STOP=1 "$@"; }
 
+# Wait for Postgres to accept a query, up to SECONDS (BACKUP_PG_WAIT_SECONDS, default 300). On a stack start the
+# backup container can run before Postgres is up: compose orders it (depends_on service_healthy), but Docker's restart
+# after a reboot or a Docker Desktop start does not honour depends_on. Waiting here is what keeps that attempt from
+# being lost (MEASURED 2026-12-03 and 12-05: three catch-ups that wrote no row; docs/BUILD-LOG.md 2026-12-05).
+#   wait_for_postgres [SECONDS]
+wait_for_postgres() {
+  local limit=${1:-${BACKUP_PG_WAIT_SECONDS:-300}} start
+  start=$(date +%s)
+  until psqlc -c 'select 1' > /dev/null 2>&1; do
+    [ $(($(date +%s) - start)) -lt "$limit" ] || return 1
+    sleep 2
+  done
+}
+
+# Consecutive attempts of one step that could not write their row (exit 73). The THIRD in a row pages, once
+# (Kyle's spec, 2026-12-13): one or two are a stack starting slowly, three are Postgres down for the length of three
+# waits and retries.   bookkeeping_alert_due COUNT
+BOOKKEEPING_ALERT_AFTER=3
+bookkeeping_alert_due() { [ "$1" -ge "$BOOKKEEPING_ALERT_AFTER" ]; }
+
+# The scheduler runs only where the owner opted in: BACKUP_SCHEDULER_ENABLED=true in THAT machine's .env (Kyle,
+# 2026-12-13). Compose's environment block reaches `docker compose run` too, so only a per-machine .env line can tell
+# the desktop from the laptop, where `docker compose run backup` once started the scheduler (2026-12-12).
+#   scheduler_enabled VALUE
+scheduler_enabled() { [ "$1" = true ]; }
+
 # Prints the new row's id.   task_start TASK_NAME
 task_start() {
   psqlc -c "INSERT INTO task_runs (task_name, started_at, heartbeat_at, status, attempt)
@@ -453,17 +569,24 @@ task_start() {
 #   task_finish ID STATUS [ERROR_CLASS [ERROR_MESSAGE]]
 # TASK_OUTPUT_BYTES and TASK_OUTPUT_WATERMARK (epoch seconds) in the environment, when set, go to task_runs'
 # output_bytes (migration 0015) and output_watermark: what the run measured, on success or failure.
+# TASK_OUTPUT_COUNT and TASK_BOOKKEEPING_MISSES go to output_count and bookkeeping_misses (migration 0016).
 task_finish() {
   local id=$1 status=$2 cls=${3:-} msg=${4:-} bytes=${TASK_OUTPUT_BYTES:-} wm=${TASK_OUTPUT_WATERMARK:-}
+  local cnt=${TASK_OUTPUT_COUNT:-} miss=${TASK_BOOKKEEPING_MISSES:-}
   [[ $id =~ ^[0-9]+$ ]] || return 1
   [[ $bytes =~ ^[0-9]*$ ]] || bytes=""
   [[ $wm =~ ^[0-9]*$ ]] || wm=""
-  psqlc -v id="$id" -v st="$status" -v cls="$cls" -v msg="${msg:0:500}" -v bytes="$bytes" -v wm="$wm" <<'SQL'
+  [[ $cnt =~ ^[0-9]*$ ]] || cnt=""
+  [[ $miss =~ ^[0-9]*$ ]] || miss=""
+  psqlc -v id="$id" -v st="$status" -v cls="$cls" -v msg="${msg:0:500}" -v bytes="$bytes" -v wm="$wm" \
+    -v cnt="$cnt" -v miss="$miss" <<'SQL'
 UPDATE task_runs
    SET status = :'st', completed_at = now(), heartbeat_at = now(),
        error_class = NULLIF(:'cls', ''), error_message = NULLIF(:'msg', ''),
        output_bytes = NULLIF(:'bytes', '')::bigint,
-       output_watermark = to_timestamp(NULLIF(:'wm', '')::double precision)
+       output_watermark = to_timestamp(NULLIF(:'wm', '')::double precision),
+       output_count = NULLIF(:'cnt', '')::integer,
+       bookkeeping_misses = NULLIF(:'miss', '')::integer
  WHERE id = :id;
 SQL
 }

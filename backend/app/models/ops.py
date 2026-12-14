@@ -22,6 +22,16 @@ TASK_OUTPUT_BYTES_COMMENT = (
     "whenever the run listed the bucket (also on a failed run, e.g. OverBudget)."
 )
 
+# Migration 0016 has the same literals; `alembic check` fails if they differ.
+TASK_OUTPUT_COUNT_COMMENT = (
+    "A count this run measured, NULL for tasks that count nothing. ops.backup_copy: backup "
+    "objects whose delete marker is a lifecycle hide (lifecycle_hidden in /health/data)."
+)
+TASK_BOOKKEEPING_MISSES_COMMENT = (
+    "Attempts of this step in a row, before this run, that could not write their own row "
+    "(Postgres unreachable). Written by the backup scripts; NULL elsewhere."
+)
+
 
 class ProvidersHealth(Base):
     __tablename__ = "providers_health"
@@ -77,6 +87,11 @@ class TaskRun(Base):
     output_watermark: Mapped[datetime | None] = mapped_column(TZ)
     # Migration 0015 (the B2 off-box copy, 2026-11-25).
     output_bytes: Mapped[int | None] = mapped_column(BigInteger, comment=TASK_OUTPUT_BYTES_COMMENT)
+    # Migration 0016 (the backup fix batch, 2026-12-13).
+    output_count: Mapped[int | None] = mapped_column(Integer, comment=TASK_OUTPUT_COUNT_COMMENT)
+    bookkeeping_misses: Mapped[int | None] = mapped_column(
+        Integer, comment=TASK_BOOKKEEPING_MISSES_COMMENT
+    )
 
 
 class BackfillRun(Base):

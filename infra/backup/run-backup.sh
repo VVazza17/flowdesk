@@ -16,9 +16,11 @@ KEEP_DAILY=${BACKUP_KEEP_DAILY:-14}
 KEEP_WEEKLY=${BACKUP_KEEP_WEEKLY:-8}
 db=${PGDATABASE:?PGDATABASE is not set}
 
-if ! id=$(task_start ops.backup) || [ -z "$id" ]; then
-  jlog error backup_bookkeeping_failed "detail=could not write task_runs; is Postgres up?"
-  exit "$EX_TRANSIENT"   # nothing was recorded, so nothing is noise; Postgres coming back is what fixes it
+# Postgres first: a run that cannot write its row does nothing, so it is never lost silently (lib.sh, wait_for_postgres).
+# TASK_BOOKKEEPING_MISSES (from the scheduler) is how many attempts before this one could not; this row records it.
+if ! wait_for_postgres || ! id=$(task_start ops.backup) || [ -z "$id" ]; then
+  jlog error backup_bookkeeping_failed "detail=could not write task_runs within ${BACKUP_PG_WAIT_SECONDS:-300} s; is Postgres up?"
+  exit "$EX_NOBOOK"   # the scheduler counts these; the third in a row pages (backup-loop.sh)
 fi
 
 work=$(mktemp -d /tmp/backup.XXXXXX)
