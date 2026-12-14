@@ -5095,7 +5095,11 @@ step: the commands are in the batch's report and below).
   optional" survives because the round trip already requires the Z (measured: it survived; reason in `mutations.sh`).
 - `bash infra/mutation-check.sh b2-backup`: **16/16 caught** (`docs/evidence/2026-12-13-b2-backup-mutation-check.txt`), six new: each count
   read from its own task's newest row, and 0016's downgrade.
-- **A6:** `bash infra/smoke-backup-startup.sh` passed on this PC, 2026-12-13, in its own compose project `flowdesk-a6smoke` (its own
+- **Where this was built and run: the LAPTOP (`Wazza`), not the desktop that runs the stack.** Its `flowdesk` database is a bare
+  development one (alembic 0002, no captured series; `flowdesk_drill` is Part C's restore), so the test gate's five live-data checks
+  skipped there, as allowed (`1008 passed, 5 skipped`: each "unreachable or not migrated (ProgrammingError)", the missing
+  `series_history_state`). Not new skips from this batch: they skip on any database without captured series, with or without it.
+- **A6:** `bash infra/smoke-backup-startup.sh` passed on the laptop, 2026-12-13, in its own compose project `flowdesk-a6smoke` (its own
   Postgres, env file and ports; amendment 4). A run started with that Postgres stopped waited, then wrote exactly one succeeded row
   once Postgres was up (0 misses); with it down, five misses in a row gave one `BookkeepingFailed` signal, and the next row recorded
   `bookkeeping_misses=5`; `up -d backup` started Postgres first. Cleanup left no container, volume, network or image of that project;
@@ -5103,8 +5107,8 @@ step: the commands are in the batch's report and below).
 - **versitygw lists a delete marker's `LastModified`** (MEASURED 2026-12-13, a throwaway container: `<LastModified>...Z</LastModified>`,
   no milliseconds), so the stand-in exercises the lifecycle path: `smoke-m2-slice2.sh` hides an object named 31 days old (lifecycle,
   exit 0, counted 1) and a fresh one beside it (Tampered, exit 76, still counted 1).
-- **`smoke-m2-slice2.sh` was NOT run on this PC:** it starts with `docker compose up -d --build`, which would recreate the live stack
-  and apply 0016 to the running database, which amendment 3 forbids. It runs in CI.
+- **`smoke-m2-slice2.sh` was NOT run locally:** it starts with `docker compose up -d --build`, which would recreate the running stack
+  and apply 0016 to its database, which amendment 3 forbids. It runs in CI.
 
 **The first real hide is a measurement (amendment 1).** Around 2027-01-01..03 B2 hides the first backup uploaded under `flowdesk/`.
 Record its `age_at_hide` here (marker time from the B2 console or the read key's listing, minus the name stamp). **If it is under 30
@@ -5113,6 +5117,6 @@ Until then "a lifecycle hide is listed as a delete marker, at day 31" is ASSUMED
 
 **The falsified count stays six.** Nothing measured in this batch contradicted a plan number.
 
-**Deploy (Kyle):** first `BACKUP_SCHEDULER_ENABLED=true` in this PC's `.env` (without it the rebuilt `backup` idles and the 36-hour
+**Deploy (Kyle), on the DESKTOP:** first `BACKUP_SCHEDULER_ENABLED=true` in the desktop's `.env` (never the laptop's) (without it the rebuilt `backup` idles and the 36-hour
 monitor pages); then rebuild and start the stack (the `migrate` service applies 0016); then make the CI check on healthchecks.io and
 `gh secret set CI_SCHEDULED_PING_URL`.
