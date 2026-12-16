@@ -5120,3 +5120,36 @@ Until then "a lifecycle hide is listed as a delete marker, at day 31" is ASSUMED
 **Deploy (Kyle), on the DESKTOP:** first `BACKUP_SCHEDULER_ENABLED=true` in the desktop's `.env` (never the laptop's) (without it the rebuilt `backup` idles and the 36-hour
 monitor pages); then rebuild and start the stack (the `migrate` service applies 0016); then make the CI check on healthchecks.io and
 `gh secret set CI_SCHEDULED_PING_URL`.
+
+### 2026-12-16 — IDEA-029 CLOSED: the desktop fingerprint at cutoff `2026-12-10T15:25:02Z` is identical to the laptop's. Backup fix batch deployed on the desktop
+
+**Part C step 6, desktop `DESKTOP-GHDCBPQ`, 2026-12-16** (Kyle took the fingerprint; checked and committed by Claude):
+- **Desktop fingerprint at the name-stamp cutoff `2026-12-10T15:25:02Z`** (`docs/evidence/2026-12-16-fingerprint-desktop.txt`), against
+  the live database. **Identical to the laptop's** (`docs/evidence/2026-12-12-fingerprint-laptop.txt`, taken on the restore from B2):
+  `diff` after normalising line endings shows no difference on any of the 11 lines (alembic 0015, both hypertables, 30 insert-only
+  triggers, 24 symbols and mappings, 5,936 sessions, and the row counts and md5s of `macro_metrics` 57,103, `bars_daily` 12,000,
+  `bars_intraday` 26,832, `splits` 5, `distributions` 119). "alembic 0015" on both sides is the version the backup carries; the live
+  database is now at 0016 (below), and the fingerprint is taken at the cutoff, not at today.
+- With Part A (A15, 2026-12-02), Part B (unattended backups) and Part C on the laptop (2026-12-12), the drill in `docs/BACKUP.md` has
+  passed end to end. **IDEA-029 is CLOSED 2026-12-16** (`docs/SPEC-DEFECTS.md`). It no longer blocks M2 slice 6. `BARS_POLL_ENABLED`
+  stays false until its pre-flag checklist (addendum 2026-11-20, third) is worked through; closing IDEA-029 does not turn it on.
+
+**The backup fix batch of 2026-12-13 is deployed on the desktop** (Kyle rebuilt the stack). Post-deploy check, 2026-12-16 ~23:37Z, read-only:
+- `/health/ready`: `ok`; postgres, redis, worker, ingest_worker `ok`; migrations `current 0016 = head 0016`. `alembic_version` in the
+  database: `0016`.
+- `/health/data` `backups`: backup `state ok` (last success 2026-12-16T14:54:52Z, `bookkeeping_misses: null`); copy `state ok` (last
+  success 23:34:10Z, `destination b2`, `copied_through` 14:54:48Z, `budget_state ok`, `tampered false`, `lifecycle_hidden 0`,
+  `bookkeeping_misses 0`). The backup's `null` is ASSUMED to be that row predating 0016 (written by the old image at 14:54, before the
+  rebuild); the next nightly row should carry a number. Not checked.
+- The `backup` container's log has exactly one `backup_scheduler_started` (23:34:08Z, `at 03:00`, `tz America/New_York`, `offbox b2`): the
+  opt-in `BACKUP_SCHEDULER_ENABLED=true` is in effect on this machine (inferred from the log; `.env` not read).
+
+**The healthchecks.io ping URL was rotated** (Kyle). The old checks are deleted once the new one has pinged for the first time. Which
+variable(s) changed and whether the new check has pinged were not checked here (`.env` not read).
+
+**Loose end from the laptop session: the filelock bump never reached main.** Redone on the desktop: `requirements-audit.lock`
+filelock 4.2.9 -> 4.6.1 (pip-audit listed 25 CVEs against 4.2.9, fixed in 4.3.0 or 4.2.12), commit `ff878b4`, nothing else moved;
+audit and licence gates exit 0. The laptop's own lock change, if it still sits there uncommitted, should be discarded, not pushed.
+
+**Still open after closing (unchanged):** the first real lifecycle hide (about 2027-01-01..03) is a measurement (entry of 2026-12-13);
+the Postgres 16.16 bump, approved for after the drill, comes next: a fresh verified backup, then the runbook.

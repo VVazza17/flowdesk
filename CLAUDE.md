@@ -56,8 +56,8 @@ below).
   Re-run the drill on any always-on deployed instance (quarterly, and after a provider notice).
 - **Any new `degraded` condition on `/health/ready` also pages the owner** (ADR-0008 section 4). The sender
   pings only on exactly `ok`.
-- **Scheduled backups with an off-box copy to Backblaze B2 are built (M2 slice 2, rebuilt 2026-11-25); the slice is not
-  closed** (IDEA-029). The stack runs on `DESKTOP-GHDCBPQ`, a desktop; the SFTP copy to "the desktop" was removed (no such
+- **Scheduled backups with an off-box copy to Backblaze B2 are built (M2 slice 2, rebuilt 2026-11-25); IDEA-029 CLOSED
+  2026-12-16** (desktop and laptop fingerprints identical; `docs/BUILD-LOG.md`). The stack runs on `DESKTOP-GHDCBPQ`, a desktop; the SFTP copy to "the desktop" was removed (no such
   destination; git history keeps it; IDEA-039 obsolete). The `backup` service dumps nightly (03:00 ET, catch-up after
   sleep), encrypts with `age` (B2 holds ciphertext only), keeps 14 dailies + 8 weeklies locally, then uploads with
   **rclone** (pinned by version + SHA256 in `infra/backup/Dockerfile`; build args are `PIN_*`, never `RCLONE_*`, which
@@ -77,7 +77,7 @@ below).
   `b2_authorize_account`) exit 76 and POST the class to `BACKUP_PING_URL/fail` once per occurrence; three runs in a row that
   cannot write their `task_runs` row (exit 73, Postgres not answering) POST `BookkeepingFailed` once. **The scheduler runs only
   with `BACKUP_SCHEDULER_ENABLED=true` in that machine's `.env`** (the desktop's; never the laptop's). Built 2026-12-13
-  (`docs/specs/2026-12-13-backup-fix-batch.md`, migration 0016), **not deployed until Kyle rebuilds the stack.**
+  (`docs/specs/2026-12-13-backup-fix-batch.md`, migration 0016), **deployed on the desktop 2026-12-16** (alembic 0016, scheduler started).
   **Secrets** (`B2_KEY_ID`, `B2_APPLICATION_KEY`; the read key `B2_READ_*` on the laptop only) never reach a command
   line, a log or `task_runs`: B2's error bodies echo the key ID, so only class names are stored. **The age private key is
   made on the laptop and lives in the password manager**; the stack machine never holds it. Without a real key in
@@ -91,11 +91,11 @@ which the self-test and the stand-in are built from: **stand-ins answer in a cap
   probe (write mode on this PC, `--read` on the laptop). **The backup image's CI scan is REPORT-ONLY** (fixable HIGH in the
   Timescale base, which is also the stack's Postgres, and in Alpine's `age`; none in rclone). **The bump to 16.16 is approved
   for AFTER IDEA-029's drill passes, never before (Kyle, 2026-11-26): drill, then a fresh verified backup, then the bump per
-  the runbook (with any TimescaleDB extension update), then gate and CI. The scan stays report-only until then.** It closes on the drill in `docs/BACKUP.md` (Parts A to C: Kyle's setup, one unattended backup, restore on the
+  the runbook (with any TimescaleDB extension update), then gate and CI. The scan stays report-only until then.** (Drill passed 2026-12-16; the bump is not yet done.) It closes on the drill in `docs/BACKUP.md` (Parts A to C: Kyle's setup, one unattended backup, restore on the
   laptop with matching fingerprints) **and on the tamper check ignoring lifecycle hides** (BUILT 2026-12-13, judged by each marker's own time; deploy before
   the first real upload turns 31 days old) **and on a spending-cap refusal paging as `CapExceeded`,
-  not `AuthRefused`** (BUILT 2026-12-13, from the response body; ASSUMED for S3 and rclone until one is seen). What remains: the desktop
-  fingerprint at the backup's name stamp, matching the laptop's (`docs/BUILD-LOG.md` 2026-12-12). A plain `pg_restore` silently damages hypertables: use `infra/restore.sh`, or
+  not `AuthRefused`** (BUILT 2026-12-13, from the response body; ASSUMED for S3 and rclone until one is seen). **All met: IDEA-029 CLOSED 2026-12-16**, the desktop
+  fingerprint at the name stamp `2026-12-10T15:25:02Z` identical to the laptop's (`docs/BUILD-LOG.md` 2026-12-16). A plain `pg_restore` silently damages hypertables: use `infra/restore.sh`, or
   `infra/restore-backup.sh [--from-b2]` for a scheduled backup.
 - **Reference tables, universes and calendars are built (M2 slice 3, 2026-11-10).** Migration 0003 adds `currencies`, `exchanges`, `symbols`, `provider_mappings`,
   `universes`, `universe_membership` and `trading_sessions`; `python -m app.seed` (run by the `migrate` service
@@ -204,7 +204,7 @@ which the self-test and the stand-in are built from: **stand-ins answer in a cap
   dev stack: 119 distributions; computed 2-year returns match Yahoo's Adj Close ratio to <= 9.6e-8 relative on all 24 symbols
   (the MEASURED baseline for slice 7's tolerance). **General rule (Kyle, 2026-11-18): no 15m bar is accepted until splits for its window
   are known in the same run** (backfill and poll alike fetch their own daily actions batch first). Step 6 polls: 10:05 ET Mon-Fri (09:05 until 2026-11-20: no bar is accepted without today's daily row, held otherwise), behind
-  `BARS_POLL_ENABLED=false` until IDEA-029's drill passes; stale after 4 days (DERIVED); inclusive start (counts late volume revisions).
+  `BARS_POLL_ENABLED=false` until IDEA-029's drill passes (passed 2026-12-16; the flag stays off until the pre-flag checklist); stale after 4 days (DERIVED); inclusive start (counts late volume revisions).
   **Step 6 built (2026-11-19):** `app/ingest/bars_feed.run_bars` (backfill and poll, daily and 15m), tasks `ingest.bars_daily_poll` /
   `ingest.bars_15m_poll`; dev stack: 15m backfill 26,208 bars, one manual run of each poll (0 rows, 0 volume revisions at 00:11 ET).
   Bars entry points use `yfinance_limiter` (wait bound two spacings: a 60 s bound refused the 15m run's second slot, MEASURED). F-6a
@@ -272,14 +272,14 @@ tier, and finding that mismatch in month four is a bad afternoon.
 Tracked in `docs/SPEC-DEFECTS.md` (IDEA-013 … IDEA-042, IDEA-045 and IDEA-046; IDEA-039, IDEA-043, IDEA-044, IDEA-047 and IDEA-048 are in `docs/IDEAS.md`).
 IDEA-040, IDEA-041, IDEA-042, IDEA-045 and IDEA-046 block nothing (IDEA-046, §8's single `bars` built as `bars_daily` and `bars_intraday`, and
 IDEA-045, the §11 settled/provisional bar ingest split, are flagged for the next correction release; the provisional bar table is built by the first milestone that implements a computation §11 schedules
-intraday, and **M4 planning must decide whether `compute_rotation`'s 30-minute intraday cadence binds M4**). Eight block a milestone or a slice:
+intraday, and **M4 planning must decide whether `compute_rotation`'s 30-minute intraday cadence binds M4**). Seven block a milestone or a slice (IDEA-029 closed 2026-12-16):
 
 - **IDEA-013 → blocks M3.** `natural_key` has no time component, but §7.16's episode example
   requires five daily rows to exist. One of the two sections is wrong.
 - **IDEA-017 → blocks M3 tests.** The M3 gate promises exactly-once delivery to Discord, which
   no implementation can achieve — webhooks expose no idempotency key.
 - **IDEA-016 → blocks M4/M8.** `alerts` has no FK back to `events`; the M4 gate requires that join.
-- **IDEA-029 → blocks M2 slice 6, the first irrecoverable observation.** Backups have no scheduler, retention
+- **IDEA-029: CLOSED 2026-12-16, no longer blocks M2 slice 6** (history kept): Backups had no scheduler, retention
   or off-box copy. What a lost machine would erase for good is what only a live run captures: bars as traded
   at the time, and `c_total_return` as it stood on a given day. FRED vintages are not at risk; they can be
   re-fetched with `output_type=4` (ADR-0003). Slice 2 has built the backups; it must still close, with a
