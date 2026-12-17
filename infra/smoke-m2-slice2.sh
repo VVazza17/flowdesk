@@ -461,7 +461,9 @@ echo "== a second copy's NEWER row does not change the class sent (CLAUDE.md rul
 mkdir -p "$work/r9"
 cat > "$work/r9/run-copy.sh" << 'R9EOF'
 #!/usr/bin/env bash
-/opt/backup/run-copy.real.sh
+# Through bash: the real file is bind-mounted with the repo's mode, which has no exec bit on Linux (CI run
+# 49966416032: Permission denied; Docker Desktop on Windows shows every mounted file as executable).
+bash /opt/backup/run-copy.real.sh
 rc=$?
 psql -X -q -v ON_ERROR_STOP=1 -c "INSERT INTO task_runs (task_name, started_at, completed_at, heartbeat_at, status, attempt, error_class, error_message)
   VALUES ('ops.backup_copy', now(), now(), now(), 'failed', 1, 'Unreachable', 'smoke: a second copy, newer')" > /dev/null

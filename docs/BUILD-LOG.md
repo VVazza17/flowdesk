@@ -5254,3 +5254,7 @@ so too.
 
 **The falsified count stays six.** No plan number was contradicted. The four-loop step being unable to show the race locally is a
 finding about a test, not a number in a plan.
+
+**CI's first run of the rule-9 step failed on a test defect** (run 49966416032, `3e7564a`: `run-copy.real.sh: Permission denied`). The
+wrapper executed the bind-mounted real script directly, and the repo keeps it 100644. Docker Desktop on Windows shows every mounted file as
+executable, so it passed on the desktop. The wrapper now runs it through `bash`. Nothing in the fix changed.
