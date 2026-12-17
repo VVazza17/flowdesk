@@ -1,0 +1,78 @@
+# Negative control, 2026-12-16, DESKTOP-GHDCBPQ, own compose project flowdesk-s2smoke: the PRE-FIX backup-loop.sh and run-copy.sh
+# (HEAD 3f9577b, newest-row lookup) with the new harness (smoke, lib.sh, selftest.sh), in a throwaway git worktree.
+#
+# 1. SIGNAL_ONCE_RUNS=20, without the deterministic step: the pre-fix loop PASSED the four-loop signal-once step 20 of 20.
+#    So on this PC that step does not tell the pre-fix loop from the fixed one: its window is milliseconds wide.
+# 2. The deterministic rule-9 step (a newer row of another class written before the class is read): the pre-fix
+#    loop FAILED it, paging Unreachable instead of CapExceeded. Exit 1. Cleanup left nothing of flowdesk-s2smoke.
+
+## 1. signal-once x20, pre-fix loop
+ok: [1] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [1] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [1] 11 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [2] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [2] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [2] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [3] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [3] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [3] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [4] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [4] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [4] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 11 Unreachable failures, none
+ok: [5] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [5] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [5] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [6] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [6] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [6] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [7] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [7] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [7] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [8] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [8] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [8] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [9] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [9] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [9] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [10] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [10] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [10] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [11] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [11] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [11] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [12] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [12] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [12] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [13] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [13] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [13] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [14] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [14] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [14] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 11 Unreachable failures, none
+ok: [15] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [15] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [15] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [16] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [16] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [16] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [17] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [17] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [17] 11 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [18] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [18] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [18] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [19] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [19] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [19] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: [20] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [20] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [20] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 11 Unreachable failures, none
+ok: the signal-once step passed 20 times out of 20
+SMOKE_EXIT=0
+
+## 2. the deterministic rule-9 step, pre-fix loop
+== a second copy's NEWER row does not change the class sent (CLAUDE.md rule 9; deterministic, 2026-12-16)
+{"event":"copy_fail_signalled","level":"warning","timestamp":"2026-12-17T02:56:56Z","error_class":"Unreachable","detail":"the monitor was told, once, until a copy succeeds"}
+FAIL: with a second copy's newer row (Unreachable), the page must still name CapExceeded
+--- last container stderr:
+SMOKE_EXIT=1

@@ -18,19 +18,30 @@
 # style). infra/backup/verify-destination.sh proves those against the real bucket; the slice closes on the drill in
 # docs/BACKUP.md.
 #
-# Safety: everything runs against a scratch database and one-off containers. The running `backup` service, its
-# `backups` volume and the real database are never touched. Run from the repo root (needs a .env).
+# SHARED HOST (CLAUDE.md; 2026-12-16, the pattern of smoke-backup-startup.sh): everything runs in the smoke's OWN compose
+# project, flowdesk-s2smoke, with its own env file (the repo's .env is never read), its own Postgres, volumes, network,
+# images and loopback ports, and containers named after the project. The flowdesk project is never brought up, stopped
+# or touched, so this runs on the machine that runs the stack. Cleanup removes this project's containers, volumes,
+# network and locally built images, and nothing else. Until 2026-12-16 it began with `docker compose up -d --build` in
+# the flowdesk project, which recreated the running stack, so it could run only in CI.
+#   bash infra/smoke-m2-slice2.sh                       (from anywhere; about 5 minutes, plus image builds)
+#   SIGNAL_ONCE_RUNS=20 bash infra/smoke-m2-slice2.sh   repeats the "tells the monitor ONCE" step 20 times (default 1)
 set -euo pipefail
-
-set -a; . ./.env; set +a
-. "$(dirname "$0")/lib.sh"
+cd "$(dirname "$0")/.."
 export MSYS_NO_PATHCONV=1   # Git Bash on Windows would otherwise rewrite container paths
 
-STANDIN=flowdesk-smoke-standin   # alias: standin
-AUTHSTUB=flowdesk-smoke-authstub # alias: authstub
-LOOP=flowdesk-smoke-loop
-SCRATCH=flowdesk_smoke_s2
+P=flowdesk-s2smoke
+[ "$P" != flowdesk ] || { echo "FAIL: refusing to run in the flowdesk project" >&2; exit 1; }
+STANDIN=$P-standin   # alias: standin
+AUTHSTUB=$P-authstub # alias: authstub
+LOOP=$P-loop
+SCRATCH=flowdesk_smoke_s2   # the smoke project's own database (POSTGRES_DB below)
 RESTORED=flowdesk_smoke_s2_restored
+POSTGRES_USER=s2
+POSTGRES_PASSWORD=s2smoke$(date +%s)
+API_PORT=58001   # loopback ports nothing else uses (smoke-backup-startup.sh has 55433 and 58000)
+SIGNAL_ONCE_RUNS=${SIGNAL_ONCE_RUNS:-1}
+[[ $SIGNAL_ONCE_RUNS =~ ^[1-9][0-9]*$ ]] || { echo "FAIL: SIGNAL_ONCE_RUNS must be a whole number" >&2; exit 1; }
 EP=http://standin:7070
 ROOT_KEY=fdsmokeroot0001 ROOT_SECRET=fdsmokerootsecret0001
 # Distinctive values, so "is the secret anywhere it must not be" can be checked by grep.
@@ -39,50 +50,71 @@ R_ID=fdsmokereaderid0001 R_SECRET=fdsmokereadersecretZZQ8
 work=$(mktemp -d)
 
 winpath() { cygpath -m "$1" 2> /dev/null || printf '%s' "$1"; }  # a path Docker Desktop understands
-psql_pg() { docker compose exec -T postgres psql -X -q -U "$POSTGRES_USER" -v ON_ERROR_STOP=1 -tA "$@" < /dev/null; }
+fail() { echo "FAIL: $1" >&2; exit 1; }
+ENV_FILE=$(winpath "$work/s2.env")
+dc() { docker compose -p "$P" --env-file "$ENV_FILE" "$@"; }
+psql_pg() { dc exec -T postgres psql -X -q -U "$POSTGRES_USER" -v ON_ERROR_STOP=1 -tA "$@" < /dev/null; }
 
 cleanup() {
   local rc=$?
-  docker rm -f "$STANDIN" "$AUTHSTUB" "$LOOP" "$LOOP-cfg" "$LOOP-tr" "$LOOP-lg" "$LOOP-al" "$LOOP-ar" "$LOOP-cap" "$LOOP-off" > /dev/null 2>&1 || true
-  for d in "$SCRATCH" "$RESTORED"; do psql_pg -d postgres -c "DROP DATABASE IF EXISTS $d WITH (FORCE)" > /dev/null 2>&1 || true; done
   if [ "$rc" -ne 0 ] && [ -s "$work/err.log" ]; then echo "--- last container stderr:" >&2; tail -n 20 "$work/err.log" >&2; fi
+  docker rm -f "$STANDIN" "$AUTHSTUB" "$LOOP" "$LOOP-cfg" "$LOOP-tr" "$LOOP-lg" "$LOOP-al" "$LOOP-ar" "$LOOP-cap" "$LOOP-off" "$LOOP-r9" > /dev/null 2>&1 || true
+  # Only this project: its containers, volumes (the database with them), network and the images it built.
+  [ -f "$work/s2.env" ] && dc --profile private down -v --remove-orphans --rmi local > /dev/null 2>&1 || true
   rm -rf "$work"
   exit "$rc"
 }
 trap cleanup EXIT
 
-docker compose up -d --build
-wait_ready
+mkdir -p "$work/k"
+: > "$work/k/recipients.txt"   # filled with a throwaway public key below; the committed file is never mounted
+# The smoke's own settings. COMPOSE_PROJECT_NAME is here too, so restore-backup.sh and restore.sh, given this file as
+# FLOWDESK_ENV_FILE, run their compose calls in this project. No B2_* here: each step passes its own.
+cat > "$work/s2.env" << EOF
+COMPOSE_PROJECT_NAME=$P
+COMPOSE_PROFILES=private
+POSTGRES_USER=$POSTGRES_USER
+POSTGRES_PASSWORD=$POSTGRES_PASSWORD
+POSTGRES_DB=$SCRATCH
+POSTGRES_PORT=55434
+API_PORT=$API_PORT
+BACKUP_RECIPIENTS_FILE=$(winpath "$work/k/recipients.txt")
+BACKUP_SCHEDULER_ENABLED=false
+EOF
+
+echo "== the smoke's own project ($P): images, Postgres"
+dc build backup migrate api > /dev/null
+dc up -d postgres > /dev/null
+deadline=$((SECONDS + 120))
+until [ "$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q postgres)")" = healthy ]; do
+  [ $SECONDS -lt $deadline ] || fail "the smoke's Postgres never became healthy"
+  sleep 2
+done
 
 echo "== the library's logic (schedule, catch-up, backoff, retention, recipients, S3 answers, capabilities, budget)"
-docker compose run --rm --no-deps -T -v "$(winpath "$PWD/infra/backup/selftest.sh"):/selftest.sh:ro" \
+dc run --rm --no-deps -T -v "$(winpath "$PWD/infra/backup/selftest.sh"):/selftest.sh:ro" \
   -v "$(winpath "$PWD/infra/backup/fixtures"):/fixtures:ro" --entrypoint bash backup /selftest.sh > "$work/selftest.out" 2> "$work/err.log" || { cat "$work/selftest.out"; fail "selftest failed"; }
 grep -q '^FAIL' "$work/selftest.out" && { cat "$work/selftest.out"; fail "selftest reported a failure"; }
 echo "ok: $(grep -c '^ok:' "$work/selftest.out") assertions"
 
 echo "== a throwaway age key"
-mkdir -p "$work/k"
-docker compose run --rm --no-deps -T -v "$(winpath "$work/k"):/k" --entrypoint sh backup -ec '
+dc run --rm --no-deps -T -v "$(winpath "$work/k"):/k" --entrypoint sh backup -ec '
   age-keygen -o /k/age.key 2> /dev/null
   age-keygen -y /k/age.key > /k/recipients.txt
   chmod a+r /k/*' > /dev/null 2> "$work/err.log"
 [ "$(grep -c '^age1' "$work/k/recipients.txt")" = "1" ] || fail "no age public key was made"
 ! grep -q 'AGE-SECRET-KEY' "$work/k/recipients.txt" || fail "the recipients file must hold the PUBLIC key only"
-export BACKUP_RECIPIENTS_FILE="$(winpath "$work/k/recipients.txt")"
 # A comments-only recipients file: the shape of the placeholder before setup. Not the committed file, which
 # holds the real public key since drill step A13 (2026-11-28).
 printf '%s
 ' '# no key yet' '# age1....' > "$work/k/placeholder.txt"
 
-echo "== a scratch database, migrated"
-psql_pg -d postgres -c "DROP DATABASE IF EXISTS $SCRATCH WITH (FORCE)" > /dev/null
-psql_pg -d postgres -c "CREATE DATABASE $SCRATCH" > /dev/null
-docker compose run --rm --no-deps -T \
-  -e "DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${SCRATCH}" \
-  migrate > /dev/null 2> "$work/err.log"
+echo "== the smoke's database, migrated"
+dc run --rm -T migrate > /dev/null 2> "$work/err.log" || fail "migrating the smoke's database"
 
 echo "== the stand-in for B2 (versitygw) and for b2_authorize_account and the monitor (busybox httpd)"
-network=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' "$(docker compose ps -q postgres)")
+network=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' "$(dc ps -q postgres)")
+case "$network" in "$P"_*) ;; *) fail "the smoke's Postgres is on $network, not its own network" ;; esac
 docker rm -f "$STANDIN" "$AUTHSTUB" > /dev/null 2>&1 || true
 # DECISION: pinned by digest is not done for these test-only images; versitygw is pinned to a release tag.
 docker run -d --name "$STANDIN" --network "$network" --network-alias standin \
@@ -91,7 +123,7 @@ docker run -d --name "$STANDIN" --network "$network" --network-alias standin \
 mkdir -p "$work/stub/www/cgi-bin"
 # Each answer is B2's real v4 answer (the fixture) with its bucket list and capabilities set by jq. jq runs in the
 # backup image: the host may not have it.
-docker compose run --rm --no-deps -T -v "$(winpath "$PWD/infra/backup/fixtures"):/fixtures:ro" \
+dc run --rm --no-deps -T -v "$(winpath "$PWD/infra/backup/fixtures"):/fixtures:ro" \
   -v "$(winpath "$work/stub/www"):/www" --entrypoint bash backup -ec '
   F=/fixtures/b2-authorize-v4-write.json
   A=.apiInfo.storageApi.allowed
@@ -151,7 +183,7 @@ pol='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":[
 put --data-binary "\$pol" "$EP/flowdesk-open?policy"
 echo setup-ok
 SETUPEOF
-docker compose run --rm --no-deps -T -v "$(winpath "$work/setup.sh"):/setup.sh:ro" --entrypoint bash backup /setup.sh \
+dc run --rm --no-deps -T -v "$(winpath "$work/setup.sh"):/setup.sh:ro" --entrypoint bash backup /setup.sh \
   > "$work/setup.out" 2> "$work/err.log" || { cat "$work/setup.out" "$work/err.log" >&2; fail "stand-in setup failed"; }
 grep -qx setup-ok "$work/setup.out" || fail "stand-in setup did not finish"
 echo "ok: four buckets (three locked GOVERNANCE 30 days, one open), a writer and a reader"
@@ -159,15 +191,15 @@ echo "ok: four buckets (three locked GOVERNANCE 30 days, one open), a writer and
 # Root-side reads of the stand-in, for the checks (the smoke does not trust the code it is checking).
 root_curl() { # PATH_AND_QUERY [extra curl args]
   local p=$1; shift
-  docker compose run --rm --no-deps -T --entrypoint curl backup -sS --aws-sigv4 "aws:amz:us-east-1:s3" \
+  dc run --rm --no-deps -T --entrypoint curl backup -sS --aws-sigv4 "aws:amz:us-east-1:s3" \
     -u "$ROOT_KEY:$ROOT_SECRET" "$@" "$EP/$p" 2> "$work/err.log"
 }
 # One-off backup containers. The `backups` volume is never used: BACKUP_DIR is a path inside each one-off.
-bk() { # [extra docker compose run flags] -- command...
+bk() { # [extra dc run flags] -- command...
   local flags=()
   while [ "$1" != "--" ]; do flags+=("$1"); shift; done
   shift
-  docker compose run --rm --no-deps -T -e "PGDATABASE=$SCRATCH" -e BACKUP_DIR=/tmp/smoke \
+  dc run --rm --no-deps -T -e "PGDATABASE=$SCRATCH" -e BACKUP_DIR=/tmp/smoke \
     -e B2_BUCKET=flowdesk-smoke -e "B2_ENDPOINT=$EP" -e B2_REGION=us-east-1 \
     -e "B2_KEY_ID=$W_ID" -e "B2_APPLICATION_KEY=$W_SECRET" -e B2_AUTHORIZE_URL=http://authstub:8080/write.json \
     "${flags[@]+"${flags[@]}"}" backup "$@" 2> "$work/err.log"
@@ -199,7 +231,7 @@ printf '%s' "$ret" | grep -q '<Mode>GOVERNANCE</Mode>' || { echo "$ret" >&2; fai
 echo "ok: flowdesk/$name, one version, GOVERNANCE (uploaded once, nothing the second time)"
 
 echo "== the copy restores on 'the laptop', with the READ key and the private age key only (restore-backup.sh --from-b2)"
-B2_BUCKET=flowdesk-smoke B2_ENDPOINT=$EP B2_REGION=us-east-1 B2_READ_KEY_ID=$R_ID B2_READ_APPLICATION_KEY=$R_SECRET \
+FLOWDESK_ENV_FILE=$ENV_FILE B2_BUCKET=flowdesk-smoke B2_ENDPOINT=$EP B2_REGION=us-east-1 B2_READ_KEY_ID=$R_ID B2_READ_APPLICATION_KEY=$R_SECRET \
   bash infra/restore-backup.sh --from-b2 --identity "$work/k/age.key" --db "$RESTORED" > "$work/restore.out" 2>&1 \
   || { cat "$work/restore.out" >&2; fail "restore-backup.sh --from-b2 failed"; }
 grep -q "^OK: restored into '$RESTORED'" "$work/restore.out" || { cat "$work/restore.out" >&2; fail "restore did not report OK"; }
@@ -207,7 +239,7 @@ grep -q "fetched $name" "$work/restore.out" || { cat "$work/restore.out" >&2; fa
 want=$(psql_pg -d "$SCRATCH" -c "select version_num from alembic_version")
 [ "$(psql_pg -d "$RESTORED" -c "select version_num from alembic_version")" = "$want" ] || fail "alembic revision differs after restore"
 echo "ok: fetched $name and restored it into $RESTORED"
-! B2_BUCKET=flowdesk-smoke B2_ENDPOINT=$EP B2_REGION=us-east-1 B2_READ_KEY_ID=$W_ID B2_READ_APPLICATION_KEY=$W_SECRET \
+! FLOWDESK_ENV_FILE=$ENV_FILE B2_BUCKET=flowdesk-smoke B2_ENDPOINT=$EP B2_REGION=us-east-1 B2_READ_KEY_ID=$W_ID B2_READ_APPLICATION_KEY=$W_SECRET \
   bash infra/restore-backup.sh --from-b2 --identity "$work/k/age.key" --db "${RESTORED}_x" > /dev/null 2>&1 \
   || fail "the WRITE key could download a backup (it must have no read)"
 echo "ok: the write key cannot download"
@@ -324,7 +356,7 @@ echo "ok: a failed copy is not a failed backup"
 
 echo "== health: both steps, from the rows the scripts wrote (sizes, bucket bytes, budget, copied-through)"
 health() {
-  docker compose run --rm --no-deps -T \
+  dc run --rm --no-deps -T \
     -e "DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${SCRATCH}" \
     api python - 2> "$work/err.log" << 'PYEOF'
 import asyncio, json, os
@@ -358,7 +390,7 @@ echo "ok: backup ok, copy ok (last attempt Unreachable), destination b2, a weekl
 
 echo "== the scheduler catches up by itself, uploads, and pings the monitor"
 docker rm -f "$LOOP" > /dev/null 2>&1 || true
-docker compose run -d --name "$LOOP" --no-deps -T -e "PGDATABASE=$SCRATCH" -e BACKUP_DIR=/tmp/smoke \
+dc run -d --name "$LOOP" --no-deps -T -e "PGDATABASE=$SCRATCH" -e BACKUP_DIR=/tmp/smoke \
   -e B2_BUCKET=flowdesk-smoke -e "B2_ENDPOINT=$EP" -e B2_REGION=us-east-1 -e "B2_KEY_ID=$W_ID" -e "B2_APPLICATION_KEY=$W_SECRET" \
   -e B2_AUTHORIZE_URL=http://authstub:8080/write.json -e BACKUP_AT=00:00 -e BACKUP_SCHEDULER_ENABLED=true \
   -e BACKUP_TICK_SECONDS=1 -e BACKUP_RETRY_SECONDS=2 -e BACKUP_RETRY_CAP_SECONDS=2 \
@@ -377,52 +409,97 @@ docker logs "$AUTHSTUB" 2>&1 | grep -q 'url:/ping' || fail "the monitor URL was 
 docker rm -f "$LOOP" > /dev/null
 echo "ok: backed up once, uploaded, pinged the monitor"
 
-echo "== an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does"
+# Four loops at once against ONE database: the setting in which the page's class came from another copy's row
+# (CI run 49934849927, 2026-12-16; lib.sh, copy_run_class). Each run of the step uses its own monitor paths
+# (hb/<case>-<n>), so "exactly once" is counted per run. SIGNAL_ONCE_RUNS repeats it.
+signal_once() { # N
+local i=$1
+echo "== [$i/$SIGNAL_ONCE_RUNS] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does"
 docker rm -f "$LOOP-al" "$LOOP-tr" "$LOOP-ar" "$LOOP-cap" > /dev/null 2>&1 || true
 al_env=(--no-deps -T -e "PGDATABASE=$SCRATCH" -e BACKUP_DIR=/tmp/smoke -e B2_BUCKET=flowdesk-smoke -e "B2_ENDPOINT=$EP" -e B2_REGION=us-east-1
   -e "B2_KEY_ID=$W_ID" -e "B2_APPLICATION_KEY=$W_SECRET" -e BACKUP_AT=00:00 -e BACKUP_TICK_SECONDS=1 -e BACKUP_SCHEDULER_ENABLED=true
   -e BACKUP_RETRY_SECONDS=2 -e BACKUP_RETRY_CAP_SECONDS=2 -e BACKUP_RETRY_LONG_CAP_SECONDS=2)
-docker compose run -d --name "$LOOP-al" "${al_env[@]}" -e B2_AUTHORIZE_URL=http://authstub:8080/toobroad.json \
-  -e BACKUP_PING_URL=http://authstub:8080/cgi-bin/hb/al backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
-docker compose run -d --name "$LOOP-tr" "${al_env[@]}" -e B2_AUTHORIZE_URL=http://authstub:8080/write.json -e B2_ENDPOINT=http://nosuchhost.invalid:7070 \
-  -e BACKUP_PING_URL=http://authstub:8080/cgi-bin/hb/tr backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
+dc run -d --name "$LOOP-al" "${al_env[@]}" -e B2_AUTHORIZE_URL=http://authstub:8080/toobroad.json \
+  -e BACKUP_PING_URL=http://authstub:8080/cgi-bin/hb/al-$i backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
+dc run -d --name "$LOOP-tr" "${al_env[@]}" -e B2_AUTHORIZE_URL=http://authstub:8080/write.json -e B2_ENDPOINT=http://nosuchhost.invalid:7070 \
+  -e BACKUP_PING_URL=http://authstub:8080/cgi-bin/hb/tr-$i backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
 # 2026-12-13: a 400 from authorize (ApiRefused) and B2's spending cap (CapExceeded) page too, once each.
-docker compose run -d --name "$LOOP-ar" "${al_env[@]}" -e B2_AUTHORIZE_URL=http://authstub:8080/cgi-bin/badreq \
-  -e BACKUP_PING_URL=http://authstub:8080/cgi-bin/hb/ar backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
-docker compose run -d --name "$LOOP-cap" "${al_env[@]}" -e B2_AUTHORIZE_URL=http://authstub:8080/cgi-bin/cap \
-  -e BACKUP_PING_URL=http://authstub:8080/cgi-bin/hb/cap backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
+dc run -d --name "$LOOP-ar" "${al_env[@]}" -e B2_AUTHORIZE_URL=http://authstub:8080/cgi-bin/badreq \
+  -e BACKUP_PING_URL=http://authstub:8080/cgi-bin/hb/ar-$i backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
+dc run -d --name "$LOOP-cap" "${al_env[@]}" -e B2_AUTHORIZE_URL=http://authstub:8080/cgi-bin/cap \
+  -e BACKUP_PING_URL=http://authstub:8080/cgi-bin/hb/cap-$i backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
 sleep 20
 stub=$(docker logs "$AUTHSTUB" 2>&1)
 n_al=$(docker logs "$LOOP-al" 2>&1 | grep -c '"event":"copy_failed".*"error_class":"CapabilityTooBroad"' || true)
 n_tr=$(docker logs "$LOOP-tr" 2>&1 | grep -c '"error_class":"Unreachable"' || true)
 [ "$n_al" -ge 4 ] || { docker logs "$LOOP-al" 2>&1 | tail -n 12 >&2; fail "the alert loop should have failed at least 4 times in 20 s, got $n_al"; }
 [ "$n_tr" -ge 3 ] || fail "the transient loop should have failed at least 3 times, got $n_tr"
-n_sig=$(printf '%s\n' "$stub" | grep -c 'url:/cgi-bin/hb/al/fail' || true)
+n_sig=$(printf '%s\n' "$stub" | grep -c "url:/cgi-bin/hb/al-$i/fail" || true)
 [ "$n_sig" = "1" ] || { printf '%s\n' "$stub" | tail -n 20 >&2; fail "$n_al alert failures should have signalled the monitor exactly once, got $n_sig"; }
-! printf '%s\n' "$stub" | grep -q 'url:/cgi-bin/hb/tr' || fail "a transient failure reached the monitor"
+! printf '%s\n' "$stub" | grep -q "url:/cgi-bin/hb/tr-$i" || fail "a transient failure reached the monitor"
 docker logs "$LOOP-al" 2>&1 | grep -q '"event":"copy_fail_signalled".*"error_class":"CapabilityTooBroad"' || fail "the signal should name the class"
 for c in ar:ApiRefused cap:CapExceeded; do
   n=$(docker logs "$LOOP-${c%%:*}" 2>&1 | grep -c "\"event\":\"copy_failed\".*\"error_class\":\"${c#*:}\"" || true)
   [ "$n" -ge 2 ] || { docker logs "$LOOP-${c%%:*}" 2>&1 | tail -n 12 >&2; fail "the ${c#*:} loop should have failed at least twice in 20 s, got $n"; }
-  s=$(printf '%s\n' "$stub" | grep -c "url:/cgi-bin/hb/${c%%:*}/fail" || true)
+  s=$(printf '%s\n' "$stub" | grep -c "url:/cgi-bin/hb/${c%%:*}-$i/fail" || true)
   [ "$s" = "1" ] || fail "$n ${c#*:} failures should have signalled the monitor exactly once, got $s"
   docker logs "$LOOP-${c%%:*}" 2>&1 | grep -q "\"event\":\"copy_fail_signalled\".*\"error_class\":\"${c#*:}\"" || fail "the signal should name ${c#*:}"
-  echo "ok: $n ${c#*:} failures, exactly 1 signal to the monitor"
+  echo "ok: [$i] $n ${c#*:} failures, exactly 1 signal to the monitor, naming ${c#*:}"
 done
 docker rm -f "$LOOP-al" "$LOOP-tr" "$LOOP-ar" "$LOOP-cap" > /dev/null
-echo "ok: $n_al CapabilityTooBroad failures, exactly 1 signal to the monitor; $n_tr Unreachable failures, none"
+echo "ok: [$i] $n_al CapabilityTooBroad failures, exactly 1 signal to the monitor; $n_tr Unreachable failures, none"
+}
+for i in $(seq 1 "$SIGNAL_ONCE_RUNS"); do signal_once "$i"; done
+[ "$SIGNAL_ONCE_RUNS" -eq 1 ] || echo "ok: the signal-once step passed $SIGNAL_ONCE_RUNS times out of $SIGNAL_ONCE_RUNS"
+
+echo "== a second copy's NEWER row does not change the class sent (CLAUDE.md rule 9; deterministic, 2026-12-16)"
+# The step above shares one database between four loops, but the window it needs (between a copy's row and the read of
+# the class) is milliseconds wide: on this PC the pre-fix loop passed it again and again. Here the window is forced. A
+# wrapper runs the real run-copy.sh, then writes a newer ops.backup_copy row of ANOTHER class, as a second copy would,
+# before the scheduler reads the class. The pre-fix scheduler (the newest row) would page Unreachable; the page must
+# name this run's class, CapExceeded.
+mkdir -p "$work/r9"
+cat > "$work/r9/run-copy.sh" << 'R9EOF'
+#!/usr/bin/env bash
+/opt/backup/run-copy.real.sh
+rc=$?
+psql -X -q -v ON_ERROR_STOP=1 -c "INSERT INTO task_runs (task_name, started_at, completed_at, heartbeat_at, status, attempt, error_class, error_message)
+  VALUES ('ops.backup_copy', now(), now(), now(), 'failed', 1, 'Unreachable', 'smoke: a second copy, newer')" > /dev/null
+exit "$rc"
+R9EOF
+chmod 755 "$work/r9/run-copy.sh"
+docker rm -f "$LOOP-r9" > /dev/null 2>&1 || true
+dc run -d --name "$LOOP-r9" "${al_env[@]}" -e B2_AUTHORIZE_URL=http://authstub:8080/cgi-bin/cap \
+  -e BACKUP_PING_URL=http://authstub:8080/cgi-bin/hb/r9 \
+  -v "$(winpath "$work/r9/run-copy.sh"):/opt/backup/run-copy.sh:ro" \
+  -v "$(winpath "$PWD/infra/backup/run-copy.sh"):/opt/backup/run-copy.real.sh:ro" \
+  backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
+deadline=$((SECONDS + 60))
+until docker logs "$LOOP-r9" 2>&1 | grep -q '"event":"copy_fail_signal'; do
+  docker inspect -f '{{.State.Running}}' "$LOOP-r9" | grep -q true || { docker logs "$LOOP-r9" >&2; fail "the rule-9 loop stopped"; }
+  [ $SECONDS -lt $deadline ] || { docker logs "$LOOP-r9" 2>&1 | tail -n 15 >&2; fail "the rule-9 loop never signalled"; }
+  sleep 1
+done
+r9=$(docker logs "$LOOP-r9" 2>&1)
+docker rm -f "$LOOP-r9" > /dev/null
+[ "$(psql_pg -d "$SCRATCH" -c "select count(*) from task_runs where error_message = 'smoke: a second copy, newer'")" -ge 1 ] \
+  || fail "the second copy's row was never written: this step proved nothing"
+printf '%s\n' "$r9" | grep -q '"event":"copy_fail_signalled".*"error_class":"CapExceeded"' \
+  || { printf '%s\n' "$r9" | grep copy_fail_signal >&2; fail "with a second copy's newer row (Unreachable), the page must still name CapExceeded"; }
+[ "$(docker logs "$AUTHSTUB" 2>&1 | grep -c 'url:/cgi-bin/hb/r9/fail' || true)" = "1" ] || fail "the rule-9 loop should have signalled exactly once"
+echo "ok: a newer Unreachable row from a second copy; the page named CapExceeded, once"
 
 echo "== each failure is retried as it deserves: transient soon, alerts slowly, configuration not at all"
 for c in "$LOOP-cfg" "$LOOP-tr" "$LOOP-lg"; do docker rm -f "$c" > /dev/null 2>&1 || true; done
 loop_env=(--no-deps -T -e "PGDATABASE=$SCRATCH" -e BACKUP_DIR=/tmp/smoke -e B2_BUCKET=flowdesk-smoke -e "B2_ENDPOINT=$EP" -e B2_REGION=us-east-1
   -e "B2_KEY_ID=$W_ID" -e "B2_APPLICATION_KEY=$W_SECRET" -e B2_AUTHORIZE_URL=http://authstub:8080/write.json
   -e BACKUP_AT=00:00 -e BACKUP_TICK_SECONDS=1 -e BACKUP_RETRY_SECONDS=2 -e BACKUP_RETRY_CAP_SECONDS=2 -e BACKUP_RETRY_LONG_CAP_SECONDS=600)
-docker compose run -d --name "$LOOP-cfg" "${loop_env[@]}" -e BACKUP_SCHEDULER_ENABLED=true \
+dc run -d --name "$LOOP-cfg" "${loop_env[@]}" -e BACKUP_SCHEDULER_ENABLED=true \
   -v "$(winpath "$work/k/placeholder.txt"):/placeholder:ro" -e BACKUP_RECIPIENTS_FILE=/placeholder \
   backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
-docker compose run -d --name "$LOOP-tr" "${loop_env[@]}" -e BACKUP_SCHEDULER_ENABLED=true -e B2_ENDPOINT=http://nosuchhost.invalid:7070 \
+dc run -d --name "$LOOP-tr" "${loop_env[@]}" -e BACKUP_SCHEDULER_ENABLED=true -e B2_ENDPOINT=http://nosuchhost.invalid:7070 \
   backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
-docker compose run -d --name "$LOOP-lg" "${loop_env[@]}" -e BACKUP_SCHEDULER_ENABLED=true -e B2_AUTHORIZE_URL=http://authstub:8080/cgi-bin/refused \
+dc run -d --name "$LOOP-lg" "${loop_env[@]}" -e BACKUP_SCHEDULER_ENABLED=true -e B2_AUTHORIZE_URL=http://authstub:8080/cgi-bin/refused \
   backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
 sleep 16
 n_cfg=$(docker logs "$LOOP-cfg" 2>&1 | grep -c '"event":"backup_failed"' || true)
@@ -438,7 +515,7 @@ echo "ok: in 16 s a missing key was tried $n_cfg time, an unreachable B2 $n_tr t
 
 echo "== without BACKUP_SCHEDULER_ENABLED=true the scheduler never runs: one skipped row, then it idles (Kyle, 2026-12-13)"
 docker rm -f "$LOOP-off" > /dev/null 2>&1 || true
-docker compose run -d --name "$LOOP-off" "${loop_env[@]}" -e BACKUP_SCHEDULER_ENABLED=TRUE \
+dc run -d --name "$LOOP-off" "${loop_env[@]}" -e BACKUP_SCHEDULER_ENABLED=TRUE \
   backup bash -c 'mkdir -p /tmp/smoke && exec /opt/backup/backup-loop.sh' > /dev/null 2> "$work/err.log"
 sleep 8
 off=$(docker logs "$LOOP-off" 2>&1)
@@ -461,7 +538,15 @@ echo "ok: not_configured"
 echo "== the secrets are nowhere they must not be: task_runs and /health/data"
 leaks=$(psql_pg -d "$SCRATCH" -c "select count(*) from task_runs where coalesce(error_message,'') || coalesce(error_class,'') ~ '($W_SECRET|$R_SECRET|$W_ID|$R_ID|$ROOT_SECRET)'")
 [ "$leaks" = "0" ] || fail "a key or key ID is stored in task_runs"
-body=$(curl -s --max-time 10 "http://127.0.0.1:${API_PORT:-8000}/health/data")
+# The served route, from THIS project's API (its database is the smoke's); until 2026-12-16 this read the live stack's.
+dc up -d --no-deps api > /dev/null 2> "$work/err.log"
+deadline=$((SECONDS + 60))
+until curl -fs --max-time 2 "http://127.0.0.1:$API_PORT/health/live" > /dev/null 2>&1; do
+  [ $SECONDS -lt $deadline ] || fail "the smoke's API never answered /health/live"
+  sleep 1
+done
+body=$(curl -s --max-time 10 "http://127.0.0.1:$API_PORT/health/data")
+printf '%s' "$body" | grep -q '"backups"' || fail "the smoke's API served no backups section: $body"
 case "$body" in *"$W_SECRET"* | *"$W_ID"* | *"$R_SECRET"*) fail "/health/data serves a key or key ID" ;; esac
 printf '%s\n' "$h" | grep -q "$W_SECRET\|$W_ID" && fail "the health body carries a key"
 echo "ok: no key or key ID in task_runs or /health/data"

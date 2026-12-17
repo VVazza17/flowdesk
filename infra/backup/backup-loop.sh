@@ -107,8 +107,12 @@ while [ "$stop" -eq 0 ]; do
   fi
 
   if [ "$copy_pending" -eq 1 ] && [ "$now" -ge "$next_copy_try" ] && ls "$BACKUP_DIR"/*.tar.age > /dev/null 2>&1; then
-    TASK_BOOKKEEPING_MISSES=${bk[copy]} "$here/run-copy.sh"
+    # A fresh, empty file per run: the run writes its own class here (lib.sh, record_run_class / copy_run_class).
+    class_file=$(mktemp /tmp/copy-class.XXXXXX)
+    COPY_CLASS_FILE=$class_file TASK_BOOKKEEPING_MISSES=${bk[copy]} "$here/run-copy.sh"
     rc=$?
+    run_class=$(copy_run_class "$class_file")
+    rm -f "$class_file"
     note_bookkeeping copy "$rc"
     if [ "$rc" -eq 0 ]; then
       copy_pending=0
@@ -116,9 +120,8 @@ while [ "$stop" -eq 0 ]; do
       alert_signalled=0
     else
       if [ "$rc" -eq "$EX_ALERT" ] && [ "$alert_signalled" -eq 0 ] && [ -n "${BACKUP_PING_URL:-}" ]; then
-        # The class the copy recorded, from its own task_runs row (a class name, never provider text).
-        cls=$(psqlc -c "SELECT error_class FROM task_runs WHERE task_name = 'ops.backup_copy' ORDER BY id DESC LIMIT 1" 2> /dev/null | head -n 1)
-        [[ $cls =~ ^[A-Za-z]+$ ]] || cls=Alert
+        # The class THIS run recorded (a class name, never provider text), read above from its own file.
+        cls=$run_class
         if signal_monitor_fail "$BACKUP_PING_URL" "$cls"; then
           alert_signalled=1
           jlog warning copy_fail_signalled "error_class=$cls" "detail=the monitor was told, once, until a copy succeeds"

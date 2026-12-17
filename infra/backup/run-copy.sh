@@ -45,6 +45,7 @@ export TASK_OUTPUT_BYTES="" TASK_OUTPUT_WATERMARK="" TASK_OUTPUT_COUNT=""
 
 fail() { # CLASS MESSAGE   (the message is ours, never provider text)
   jlog error copy_failed "error_class=$1" "detail=$2"
+  record_run_class "$1" || true   # for the scheduler's page: this run's class, not the newest row's (lib.sh)
   task_finish "$id" failed "$1" "$2" || true
   exit "$(exit_code_for_class "$1")"   # 75 / 76 / 78 / 1: how the scheduler retries, and whether it pages (lib.sh)
 }

@@ -26,13 +26,16 @@ done
 dump="$(cd "$(dirname "$dump")" && pwd)/$(basename "$dump")"
 
 cd "$(dirname "$0")/.."
-set -a; . ./.env; set +a
+# FLOWDESK_ENV_FILE (default ./.env): another env file, for a smoke that runs in its own compose project. That file names
+# the project (COMPOSE_PROJECT_NAME), so every compose call below goes there and never to flowdesk (2026-12-16).
+env_file=${FLOWDESK_ENV_FILE:-./.env}
+set -a; . "$env_file"; set +a
 . infra/lib.sh
 [[ "$db" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || fail "database name '$db' is not a plain identifier"
 
 pg() {
   if [ -n "$container" ]; then docker exec -i "$container" "$@"
-  else docker compose exec -T postgres "$@"; fi
+  else docker compose --env-file "$env_file" exec -T postgres "$@"; fi
 }
 sql() { local target="$1"; shift; pg psql -U "$POSTGRES_USER" -d "$target" -v ON_ERROR_STOP=1 -tA "$@"; }
 

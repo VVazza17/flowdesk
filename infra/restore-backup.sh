@@ -36,7 +36,10 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 identity="$(cd "$(dirname "$identity")" && pwd)/$(basename "$identity")"
 
 cd "$(dirname "$0")/.."
-set -a; . ./.env; set +a
+# FLOWDESK_ENV_FILE (default ./.env): another env file, for a smoke that runs in its own compose project. That file names
+# the project (COMPOSE_PROJECT_NAME), so every compose call below goes there and never to flowdesk (2026-12-16).
+env_file=${FLOWDESK_ENV_FILE:-./.env}
+set -a; . "$env_file"; set +a
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -47,7 +50,7 @@ if [ "$from_b2" -eq 1 ]; then
   export B2_KEY_ID=$B2_READ_KEY_ID B2_APPLICATION_KEY=$B2_READ_APPLICATION_KEY
   # `-e NAME` with no value hands the variable over by name: the key never appears on a command line.
   # B2_REGION is empty in production (derived from the endpoint) and set only for the CI stand-in.
-  MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps -T -e B2_KEY_ID -e B2_APPLICATION_KEY -e B2_BUCKET \
+  MSYS_NO_PATHCONV=1 docker compose --env-file "$env_file" run --rm --no-deps -T -e B2_KEY_ID -e B2_APPLICATION_KEY -e B2_BUCKET \
     -e B2_ENDPOINT -e B2_REGION --entrypoint /opt/backup/fetch-b2.sh backup ${b2_name:+"$b2_name"} \
     > "$work/fetched.tar.age" || fail "could not download from B2 (the message above says why)"
   file=$work/fetched.tar.age
@@ -60,7 +63,7 @@ else
   # MSYS_NO_PATHCONV: Git Bash on Windows would otherwise rewrite the container paths. cygpath turns the
   # key's path into one Docker Desktop understands.
   key_for_docker="$(cygpath -m "$identity" 2> /dev/null || echo "$identity")"
-  MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps -T -v "$key_for_docker:/identity:ro" \
+  MSYS_NO_PATHCONV=1 docker compose --env-file "$env_file" run --rm --no-deps -T -v "$key_for_docker:/identity:ro" \
     --entrypoint age backup -d -i /identity < "$file" > "$work/backup.tar" \
     || fail "could not decrypt $file with that key (wrong key, or the file is damaged)"
 fi

@@ -185,7 +185,7 @@ exists (the stack runs on the desktop). Git history keeps it.
 
 | | Where | State |
 |---|---|---|
-| Scheduling, encryption, upload, lock check, key check, tamper and budget checks, lifecycle hides told from tampering, the spending cap, restore with the read key, fail-closed, catch-up, alerts, the opt-in, health | `infra/smoke-m2-slice2.sh` against versitygw (an S3 stand-in with Object Lock), in CI (`backup-offbox`) | **Run** |
+| Scheduling, encryption, upload, lock check, key check, tamper and budget checks, lifecycle hides told from tampering, the spending cap, restore with the read key, fail-closed, catch-up, alerts, the opt-in, health | `infra/smoke-m2-slice2.sh` against versitygw (an S3 stand-in with Object Lock), in its own compose project (since 2026-12-16; safe on the stack machine), in CI (`backup-offbox`) | **Run** (on the desktop too, 2026-12-16) |
 | A backup started before Postgres is ready loses no run; three runs in a row that cannot write their row page once; compose starts Postgres first | `infra/smoke-backup-startup.sh`, in its own compose project, in CI (`backup-offbox`) | **Run** (2026-12-13) |
 | Backblaze itself: capabilities enforced on S3 calls, default retention, path-style requests | `infra/backup/verify-destination.sh` against the real bucket | **Run**: write key OK (A15, 2026-12-02), read key OK (Part C, 2026-12-12) |
 | Backblaze's lifecycle hide (listed as a delete marker? at what age?) and what a spending cap answers | nothing yet | **ASSUMED.** The first real hide, about 2027-01-01..03, is a measurement ([Lifecycle hides](#lifecycle-hides-and-tampering-built-2026-12-13)) |

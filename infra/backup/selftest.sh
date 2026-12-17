@@ -363,6 +363,32 @@ check "plain" https://hc-ping.com/abc/fail "$(fail_ping_url https://hc-ping.com/
 check "trailing slash" https://hc-ping.com/abc/fail "$(fail_ping_url https://hc-ping.com/abc/)"
 check "before a query string" 'https://hc.example/ping/abc/fail?rid=1' "$(fail_ping_url 'https://hc.example/ping/abc?rid=1')"
 
+echo "-- the class a failed copy pages with is that run's own (2026-12-16; CLAUDE.md rule 9)"
+ct=$(mktemp -d)
+# A second copy against the same database has a NEWER ops.backup_copy row, of another class: everything a lookup of
+# "the newest row" would answer. The page must still name this run's class, in both orders of the two runs.
+psqlc() { echo Unreachable; }
+mine=$ct/mine other=$ct/other
+COPY_CLASS_FILE=$mine record_run_class CapExceeded
+COPY_CLASS_FILE=$other record_run_class ApiRefused
+check "this run's class, with a second copy's newer row in the database" CapExceeded "$(copy_run_class "$mine")"
+check "the second copy's class, from its own file" ApiRefused "$(copy_run_class "$other")"
+COPY_CLASS_FILE=$other record_run_class Tampered
+COPY_CLASS_FILE=$mine record_run_class NotLocked
+check "the order of the two runs changes nothing (this run's)" NotLocked "$(copy_run_class "$mine")"
+check "the order of the two runs changes nothing (the other's)" Tampered "$(copy_run_class "$other")"
+unset -f psqlc
+: > "$ct/empty"
+check "a run that recorded nothing still pages, as Alert" Alert "$(copy_run_class "$ct/empty")"
+check "no file at all: Alert" Alert "$(copy_run_class "$ct/none")"
+check "no file named: Alert" Alert "$(copy_run_class "")"
+printf '%s\n' 'Cap Exceeded: key 0012ab' > "$ct/text"
+check "anything but a class name (provider text): Alert" Alert "$(copy_run_class "$ct/text")"
+( unset COPY_CLASS_FILE; cd "$ct" && record_run_class CapExceeded )
+rc=$?
+check "no file named (a copy run by hand): record_run_class succeeds and writes nothing" "0 4" "$rc $(ls "$ct" | wc -l | tr -d ' ')"
+rm -rf "$ct"
+
 echo "-- how a failure is retried: exit codes and the two caps"
 check "Unreachable is transient" 75 "$(exit_code_for_class Unreachable)"
 check "Unavailable is transient" 75 "$(exit_code_for_class Unavailable)"

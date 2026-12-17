@@ -148,6 +148,16 @@ mutate "the Postgres wait gives up as if it had answered" \
   '    [ $(($(date +%s) - start)) -lt "$limit" ] || return 1' '    [ $(($(date +%s) - start)) -lt "$limit" ] || return 0'
 mutate "the Postgres wait does not wait" \
   '  until psqlc -c '"'"'select 1'"'"' > /dev/null 2>&1; do' '  until :; do'
+# The class a copy pages with (2026-12-16): the run's own, never a lookup of the newest row.
+mutate "lookup without the own-run filter (the newest ops.backup_copy row, as before 2026-12-16)" \
+  '  [ -n "$1" ] && [ -f "$1" ] && read -r cls < "$1"' \
+  "  cls=\$(psqlc -c \"SELECT error_class FROM task_runs WHERE task_name = 'ops.backup_copy' ORDER BY id DESC LIMIT 1\" 2> /dev/null | head -n 1)"
+mutate "the run's class is not written" \
+  '  printf '"'"'%s\n'"'"' "$1" > "$COPY_CLASS_FILE"' '  :'
+mutate "anything read back passes as a class (provider text pages)" \
+  '  if [[ $cls =~ ^[A-Za-z]+$ ]]; then echo "$cls"; else echo Alert; fi' '  if [ -n "$cls" ]; then echo "$cls"; else echo Alert; fi'
+mutate "nothing recorded pages with no class" \
+  '  if [[ $cls =~ ^[A-Za-z]+$ ]]; then echo "$cls"; else echo Alert; fi' '  echo "$cls"'
 
 echo "caught $caught, survived $survived, broken $broken"
 [ "$survived" -eq 0 ] && [ "$broken" -eq 0 ]

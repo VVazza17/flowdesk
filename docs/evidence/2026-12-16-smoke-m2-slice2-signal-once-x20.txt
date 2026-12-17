@@ -1,0 +1,158 @@
+# SIGNAL_ONCE_RUNS=20 bash infra/smoke-m2-slice2.sh, DESKTOP-GHDCBPQ, 2026-12-16, in its own compose project flowdesk-s2smoke;
+# the flowdesk stack ran throughout, untouched. Code: the class fix (lib.sh record_run_class / copy_run_class), as committed.
+# COUNT: the CapExceeded signal-once check passed 20 times out of 20, 0 failures (also ApiRefused and CapabilityTooBroad, each run).
+# The deterministic rule-9 step (a second copy's newer Unreachable row): the page named CapExceeded, once. Whole smoke: exit 0.
+# After cleanup: 0 containers, volumes, networks or images of flowdesk-s2smoke left.
+# The pre-fix loop's results on the same harness: 2026-12-16-smoke-m2-slice2-negative-control.txt
+
+== the smoke's own project (flowdesk-s2smoke): images, Postgres
+ Image flowdesk-s2smoke-migrate Building 
+ Image flowdesk-s2smoke-backup Building 
+ Image flowdesk-s2smoke-api Building 
+ Image flowdesk-s2smoke-api Built 
+ Image flowdesk-s2smoke-backup Built 
+ Image flowdesk-s2smoke-migrate Built 
+ Network flowdesk-s2smoke_default Creating 
+ Volume flowdesk-s2smoke_pgdata Creating 
+ Volume flowdesk-s2smoke_pgdata Creating 
+ Network flowdesk-s2smoke_default Creating 
+ Volume flowdesk-s2smoke_pgdata Created 
+ Volume flowdesk-s2smoke_pgdata Created 
+ Network flowdesk-s2smoke_default Created 
+ Network flowdesk-s2smoke_default Created 
+ Container flowdesk-s2smoke-postgres-1 Creating 
+ Container flowdesk-s2smoke-postgres-1 Created 
+ Container flowdesk-s2smoke-postgres-1 Starting 
+ Container flowdesk-s2smoke-postgres-1 Started 
+== the library's logic (schedule, catch-up, backoff, retention, recipients, S3 answers, capabilities, budget)
+ok: 229 assertions
+== a throwaway age key
+== the smoke's database, migrated
+== the stand-in for B2 (versitygw) and for b2_authorize_account and the monitor (busybox httpd)
+ok: four buckets (three locked GOVERNANCE 30 days, one open), a writer and a reader
+== a backup is encrypted and kept locally; the copy uploads it, locked; a second copy sends nothing
+ok: flowdesk/flowdesk_smoke_s2_20261217T025751Z.tar.age, one version, GOVERNANCE (uploaded once, nothing the second time)
+== the copy restores on 'the laptop', with the READ key and the private age key only (restore-backup.sh --from-b2)
+ok: fetched flowdesk_smoke_s2_20261217T025751Z.tar.age and restored it into flowdesk_smoke_s2_restored
+ok: the write key cannot download
+== the probe: OK on the locked bucket with each key, FAIL on an open one
+ok: write key OK, read key OK, the open bucket FAILS (deleted, not locked), a 400 is ApiRefused, no https:// is refused
+== the key check refuses a key that could undo the protection, and pages (exit 76)
+ok: a key with deleteFiles -> CapabilityTooBroad (exit 76)
+ok: a key not restricted to the bucket -> CapabilityTooBroad (exit 76)
+ok: a refused key (401) -> AuthRefused (exit 76)
+ok: a key restricted to two buckets, ours among them -> CapabilityTooBroad (exit 76)
+ok: an answer in the old v2 shape -> ConfigInvalid (exit 78)
+ok: authorize refuses the request (400, as B2 refused v2 and v3): pages since 2026-12-13 -> ApiRefused (exit 76)
+ok: B2's spending cap (403 with the documented cap body) -> CapExceeded (exit 76)
+ok: an endpoint without https:// -> ConfigInvalid (exit 78)
+ok: a key for another bucket -> ConfigInvalid (exit 78)
+ok: a bucket with no lock -> NotLocked (exit 76)
+ok: a wrong secret on the S3 calls -> AuthRefused (exit 76)
+ok: no such endpoint -> Unreachable (exit 75)
+ok: the budget would be passed -> OverBudget (exit 76)
+== B2's lifecycle hide (a marker made 30+ days after the name's stamp) is counted and does not page; an early one does
+ok: a hide at 31 days is lifecycle_hidden (exit 0, counted 1); a hide at age 0 beside it is Tampered (exit 76, still counted 1)
+== a delete marker under the backup prefix is tampering: uploads still go up, then the run fails and pages
+ok: Tampered (exit 76); the hidden version is still there and the new backup went up
+== no recipient key: the backup fails closed, writes nothing, and says why
+ok: refused, nothing written
+== B2 is unreachable: the backup still succeeds, only the copy fails (transient)
+ok: a failed copy is not a failed backup
+== health: both steps, from the rows the scripts wrote (sizes, bucket bytes, budget, copied-through)
+ok: backup ok, copy ok (last attempt Unreachable), destination b2, a weekly size of 216824 bytes
+== the scheduler catches up by itself, uploads, and pings the monitor
+ok: backed up once, uploaded, pinged the monitor
+== [1/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [1] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [1] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [1] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 11 Unreachable failures, none
+== [2/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [2] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [2] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [2] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 11 Unreachable failures, none
+== [3/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [3] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [3] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [3] 11 CapabilityTooBroad failures, exactly 1 signal to the monitor; 11 Unreachable failures, none
+== [4/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [4] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [4] 12 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [4] 11 CapabilityTooBroad failures, exactly 1 signal to the monitor; 11 Unreachable failures, none
+== [5/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [5] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [5] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [5] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 11 Unreachable failures, none
+== [6/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [6] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [6] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [6] 11 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+== [7/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [7] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [7] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [7] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+== [8/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [8] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [8] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [8] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 11 Unreachable failures, none
+== [9/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [9] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [9] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [9] 11 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+== [10/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [10] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [10] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [10] 11 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+== [11/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [11] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [11] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [11] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 11 Unreachable failures, none
+== [12/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [12] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [12] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [12] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 11 Unreachable failures, none
+== [13/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [13] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [13] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [13] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 11 Unreachable failures, none
+== [14/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [14] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [14] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [14] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 11 Unreachable failures, none
+== [15/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [15] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [15] 12 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [15] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+== [16/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [16] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [16] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [16] 11 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+== [17/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [17] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [17] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [17] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 11 Unreachable failures, none
+== [18/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [18] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [18] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [18] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 11 Unreachable failures, none
+== [19/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [19] 12 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [19] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [19] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+== [20/20] an alert class tells the monitor ONCE (POST <ping url>/fail, with the class); a transient failure never does
+ok: [20] 11 ApiRefused failures, exactly 1 signal to the monitor, naming ApiRefused
+ok: [20] 11 CapExceeded failures, exactly 1 signal to the monitor, naming CapExceeded
+ok: [20] 12 CapabilityTooBroad failures, exactly 1 signal to the monitor; 12 Unreachable failures, none
+ok: the signal-once step passed 20 times out of 20
+== a second copy's NEWER row does not change the class sent (CLAUDE.md rule 9; deterministic, 2026-12-16)
+ok: a newer Unreachable row from a second copy; the page named CapExceeded, once
+== each failure is retried as it deserves: transient soon, alerts slowly, configuration not at all
+ok: in 16 s a missing key was tried 1 time, an unreachable B2 9 times, a refused key 4 times
+== without BACKUP_SCHEDULER_ENABLED=true the scheduler never runs: one skipped row, then it idles (Kyle, 2026-12-13)
+ok: 'TRUE' is not 'true': disabled, one skipped row, idling, no backup
+== no bucket configured: the copy is recorded as skipped, never as a success
+ok: not_configured
+== the secrets are nowhere they must not be: task_runs and /health/data
+ok: no key or key ID in task_runs or /health/data
+OK: M2 slice 2 smoke passed (encrypted, kept locally, uploaded to a locked stand-in bucket once, restored on 'the laptop' with the read key and the private key only; the write key cannot read, delete or bypass; the probe passes both keys and fails an open bucket; a key that could undo the protection, a refused key, an unlocked bucket, a hide and an over-budget bucket each page once; transient failures retry soon and never page; fails closed with no recipient; a down B2 fails the copy and not the backup; health reports sizes, bucket bytes and budget; no secret stored or served)
+SMOKE_EXIT=0

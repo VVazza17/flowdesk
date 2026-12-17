@@ -5201,3 +5201,56 @@ The `security` job had been red on every run since at least 2026-12-07 with fixa
 - **Not run locally:** `smoke-slice2.sh`. It does `docker compose up -d --build api`, which would replace the running API, a deploy.
   CI runs it.
 - **Remove the block** at the first pin bump whose base ships all seven fixed versions (step 5).
+
+### 2026-12-16 (fourth) — The copy alert's class comes from the run itself (FIXED, Kyle approved); smoke-m2-slice2.sh runs in its own compose project
+
+**The fix (the defect of 2026-12-16, second).** The class sent to `BACKUP_PING_URL/fail` now comes from the copy that failed, never
+from a database lookup. `backup-loop.sh` makes a fresh, empty file for each copy run (`mktemp`) and passes it as `COPY_CLASS_FILE`.
+`run-copy.sh`'s `fail()` writes its class there (`lib.sh` `record_run_class`), and the loop reads it back (`copy_run_class`). An empty,
+missing or non-class file gives `Alert`, and the page still goes out. `task_runs` stays the record and is no longer the source: the
+`ORDER BY id DESC LIMIT 1` lookup is gone.
+
+**Tests:**
+- **Rule 9, in the self-test:** with a stubbed `psqlc` answering a second copy's newer row (`Unreachable`), two runs' files of different
+  classes, written in both orders, each give back their own class. Also covered: empty file, missing file, no file named, and provider
+  text read back as `Alert`. A copy run by hand (no file named) writes nothing.
+- **Rule 9, in the smoke, deterministic:** a wrapper runs the real `run-copy.sh` and then writes a newer `ops.backup_copy` row of another
+  class (`Unreachable`) BEFORE the scheduler reads the class. The page must name `CapExceeded`, exactly once.
+- **Mutants (`mutations.sh`): `bash infra/mutation-check.sh b2-shell` caught 59, survived 0, broken 0** (baseline 229 assertions;
+  `docs/evidence/2026-12-16-b2-shell-mutation-check.txt`). Four mutants are new:
+  - "lookup without the own-run filter (the newest ops.backup_copy row, as before 2026-12-16)": caught, it got `Unreachable`;
+  - the class is not written;
+  - anything read back passes as a class;
+  - nothing recorded pages with no class.
+
+**`smoke-m2-slice2.sh` is safe on any machine** (the pattern of `smoke-backup-startup.sh`):
+- **Its own project:** compose project `flowdesk-s2smoke`, with its own env file in a temp directory (the repo's `.env` is never read),
+  its own Postgres (database `flowdesk_smoke_s2`, loopback port 55434), images, volumes and network. Its API runs on 58001.
+- **Names and guards:** containers are named `flowdesk-s2smoke-*`, and the script refuses to run as `flowdesk`. The final
+  `/health/data` check reads the smoke's own API, not the live stack's.
+- **Cleanup** is `docker compose -p flowdesk-s2smoke down -v --remove-orphans --rmi local` plus its own named containers.
+- **The restore scripts:** `restore.sh` and `restore-backup.sh` take `FLOWDESK_ENV_FILE` (default `./.env`, so production is unchanged).
+  The smoke's env file names its project, so their compose calls go there.
+- **`SIGNAL_ONCE_RUNS=N`** repeats the four-loop "tells the monitor ONCE" step, with per-run monitor paths.
+- **Verified on the desktop, with the stack running:** after each run, nothing of `flowdesk-s2smoke` was left (0 containers, volumes,
+  networks, images), and the `flowdesk` services' uptimes show no restart.
+
+**The proof, MEASURED 2026-12-16 on DESKTOP-GHDCBPQ:**
+- **Fixed code, `SIGNAL_ONCE_RUNS=20`: the CapExceeded signal-once check passed 20 times out of 20, 0 failures.** ApiRefused and
+  CapabilityTooBroad also passed every run. The deterministic rule-9 step passed, and the whole smoke exited 0
+  (`docs/evidence/2026-12-16-smoke-m2-slice2-signal-once-x20.txt`). An earlier run of the same code, without the rule-9 step, was also
+  20 of 20.
+- **Negative control: the pre-fix loop, same harness, a throwaway worktree** (`docs/evidence/2026-12-16-smoke-m2-slice2-negative-control.txt`):
+  - **It also passed the four-loop step 20 of 20.** On this PC that step does not tell the old code from the new: the window it needs
+    (between a copy's row and the read) is milliseconds wide, and it opened once in CI.
+  - **So "20 runs without a failure" alone proves only that the fix does not break the step.** What proves the fix is the deterministic
+    step, which **the pre-fix loop FAILED** (it paged `Unreachable`, the second copy's class) and the fixed loop passes, plus the self-test's
+    rule-9 cases and the killed mutant.
+
+**The Dockerfile package patches are TEMPORARY** (the 2026-12-16 third entry, runbook step 3b). Remove the block once `python:3.12-slim`
+ships the fixed versions. Check that at EVERY image bump: build with the block's install commented out and `--no-cache`; if every
+`dpkg --compare-versions` check still passes, delete the block in the same change (runbook step 5). CLAUDE.md's base-image bullet says
+so too.
+
+**The falsified count stays six.** No plan number was contradicted. The four-loop step being unable to show the race locally is a
+finding about a test, not a number in a plan.

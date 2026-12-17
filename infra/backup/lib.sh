@@ -432,6 +432,25 @@ signal_monitor_fail() {
   curl -fsS -m 10 --retry 2 -o /dev/null -d "${2:-Alert}" "$(fail_ping_url "$1")" 2> /dev/null
 }
 
+# The class a failed copy is signalled with comes from THAT RUN, never from a database lookup (2026-12-16).
+# Until then the scheduler took the newest ops.backup_copy row in task_runs, which nothing tied to the copy that had
+# just exited 76: a second copy writing to the same database in between (a manual run-copy.sh; four smoke loops on
+# one scratch database, CI run 49934849927) made the page name ITS class, or "Alert" for a row still running.
+# task_runs stays the record; it is not the source. The scheduler makes a fresh, empty file for each run and passes
+# it as COPY_CLASS_FILE; run-copy.sh writes its class there on the way out (record_run_class), and the scheduler
+# reads it back (copy_run_class). One file per run, so no other run can write it.
+record_run_class() { # CLASS   (run-copy.sh; a no-op when no file was named, as for a copy run by hand)
+  [ -n "${COPY_CLASS_FILE:-}" ] || return 0
+  printf '%s\n' "$1" > "$COPY_CLASS_FILE"
+}
+# Prints the class the run recorded, or Alert when it recorded none or something that is not a class name (a run
+# that died before writing it still pages: the page never depends on the class).   copy_run_class CLASS_FILE
+copy_run_class() {
+  local cls=""
+  [ -n "$1" ] && [ -f "$1" ] && read -r cls < "$1"
+  if [[ $cls =~ ^[A-Za-z]+$ ]]; then echo "$cls"; else echo Alert; fi
+}
+
 # The monitor's failure endpoint for a ping URL: /fail appended to the path, ahead of any query string.
 #   fail_ping_url https://hc-ping.com/<uuid>  ->  https://hc-ping.com/<uuid>/fail
 fail_ping_url() {

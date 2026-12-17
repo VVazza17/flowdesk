@@ -74,8 +74,8 @@ below).
   - the bucket against 95% of the free 10 GB (`OverBudget`; every version counted).
 
   Those, `AuthRefused`, `CapExceeded` (a refusal whose body names B2's spending cap) and `ApiRefused` (a 400 from
-  `b2_authorize_account`) exit 76 and POST the class to `BACKUP_PING_URL/fail` once per occurrence (**defect, NOT FIXED: the class is read from the newest
-  copy row, not this copy's, so a concurrent copy can mislabel it; the page itself still goes out; `docs/BUILD-LOG.md` 2026-12-16 second**); three runs in a row that
+  `b2_authorize_account`) exit 76 and POST the class to `BACKUP_PING_URL/fail` once per occurrence (**the class comes from the run itself, a per-run file
+  (`lib.sh` `record_run_class` / `copy_run_class`), never a task_runs lookup: the newest-row lookup let a concurrent copy mislabel the page; FIXED 2026-12-16, `docs/BUILD-LOG.md` 2026-12-16 fourth**); three runs in a row that
   cannot write their `task_runs` row (exit 73, Postgres not answering) POST `BookkeepingFailed` once. **The scheduler runs only
   with `BACKUP_SCHEDULER_ENABLED=true` in that machine's `.env`** (the desktop's; never the laptop's). Built 2026-12-13
   (`docs/specs/2026-12-13-backup-fix-batch.md`, migration 0016), **deployed on the desktop 2026-12-16** (alembic 0016, scheduler started).
@@ -223,7 +223,9 @@ which the self-test and the stand-in are built from: **stand-ins answer in a cap
 - **The base image is pinned by digest** (M2 slice 0, 2026-11-08). The `FROM` line in `backend/Dockerfile` is
   the one definition. The CI tooling container, `lock-deps.sh` and the smokes read it through
   `infra/base-image.sh`, and lint fails on a second definition. The base no longer updates itself: the daily
-  image scan is the tripwire and `docs/RUNBOOK-IMAGE-CVE.md` is the bump procedure. Postgres and Redis stay on
+  image scan is the tripwire and `docs/RUNBOOK-IMAGE-CVE.md` is the bump procedure. **A step-3b patch block (2026-12-16: libc,
+  openssl, passwd) sits under the `FROM` line and is TEMPORARY: at every image bump, check whether the new base ships the fixed
+  versions and remove it if so (runbook step 5).** Postgres and Redis stay on
   exact version tags by decision; a tag like `2.31.0-pg16` is already a version pin, and the drift was in
   `python:3.12-slim`, which floated. **Not covered:** the backup image (`infra/backup/`) has floating Alpine
   packages and is outside CI's vulnerability scan, which builds `backend/` only (`docs/RUNBOOK-IMAGE-CVE.md`).
@@ -459,7 +461,8 @@ bash infra/smoke-m2-slice5-step3-sweep.sh # M2 slice 5 step 3 part C: SIGKILL th
 bash infra/smoke-m2-slice5-fred-failures.sh # M2 slice 5: FRED 500/423/429 via a URL-echoing stub through the real worker; the api_key is in no stored or served text
 bash infra/smoke-m2-f3-rolling.sh # F-6b: F3 late arrival + rolled-off exemption through the real worker, on a scratch database it creates and drops
 bash infra/smoke-m2-beat-schedule.sh # IDEA-043: image owns /var/lib/beat, compose volume, a recreated Beat catches up a missed firing with the volume and not without it (~9 min)
-bash infra/smoke-m2-slice2.sh     # M2 slice 2: encrypt, upload to a B2 stand-in (versitygw, Object Lock), key/lock/tamper/budget alerts, restore --from-b2
+bash infra/smoke-m2-slice2.sh     # M2 slice 2: encrypt, upload to a B2 stand-in (versitygw, Object Lock), key/lock/tamper/budget alerts, restore --from-b2.
+                                  #   Its OWN compose project (flowdesk-s2smoke, own env file, never .env): safe on the stack machine. SIGNAL_ONCE_RUNS=N repeats the signal-once step
                                   #   (starts with `up -d --build`: it recreates the live stack and migrates it; run it in CI, not on a live PC)
 bash infra/smoke-backup-startup.sh # backup fix batch A6: Postgres down at start loses no run; 3 misses page once. Its OWN compose project
 docker compose run --rm worker python -m app.backfill   # FRED revision history, every series not yet captured; --series A,B [--force]
