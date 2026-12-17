@@ -5258,3 +5258,97 @@ finding about a test, not a number in a plan.
 **CI's first run of the rule-9 step failed on a test defect** (run 49966416032, `3e7564a`: `run-copy.real.sh: Permission denied`). The
 wrapper executed the bind-mounted real script directly, and the repo keeps it 100644. Docker Desktop on Windows shows every mounted file as
 executable, so it passed on the desktop. The wrapper now runs it through `bash`. Nothing in the fix changed.
+
+### 2026-12-17 — M2 close (spec `docs/specs/2026-12-17-m2-close.md`): repeated holds fail the poll, 16.16 prepared and rehearsed (not deployed), no password in any URL or argument, rotation runbook; the backup scan stays report-only
+
+Level 2 slice (no plan review), built end to end. Nothing was deployed. No B2 command was run, and `.env` was not read
+(scripts source it as before; its values were never printed).
+
+**1. Repeated holds (B1).** A poll holds a symbol when its daily frame has no row for today on a session day
+(`bars_feed`, unchanged). A first hold is still a warning: the run succeeds and `Report.held` counts the bars.
+- **What is new:** each poll run records its holds in `bar_holds` (migration 0017: `task_run_id`, `symbol_id`,
+  `held_bars`; insert-only by trigger). §8 has no such table, as with `series_history_state`.
+- **The rule:** a run fails when **the previous run of the same poll task** held the same symbol. The failure is
+  `HeldTwice`, raised as `HeldTwiceSymbols`. It is an empty_result kind: the good symbols are still written (D4), and
+  the run fails like any other bars failure (`task_runs`, `ingestion_runs`, `providers_health`).
+- **DECISION (comment in `bars_feed`):** "consecutive" means two runs of the same poll task in a row, whether Beat or
+  `celery call` started them. A run of the other poll never counts, and neither does a backfill. A previous run that
+  recorded no hold, failed or otherwise, breaks the chain. A poll outside a recorded task is refused (`NotRecorded`),
+  because it has no previous run to compare with.
+- **`run_failure` precedence:** broken or other first, then NotBackfilled, LikelyGone, HeldTwice, Dead.
+- **Tests (`test_bars_feed.py`, `-k repeated_hold`):**
+  - hold, ok, hold: never fails;
+  - hold, hold: fails the second run only, naming only the twice-held symbol, and still writes a symbol the first run
+    alone held;
+  - different symbols held in two runs: no failure;
+  - rule 9 on the task key: another poll's hold is not "the previous run", and another poll's run in between does not
+    break the chain;
+  - a backfill is never judged.
+- **Mutants:** `bash infra/mutation-check.sh m2-close-holds`, **9/9 caught**. They cover the symbol key, the task key,
+  `id <` this run, newest versus oldest, holds never recorded, backfills judged, the failure dropped, and two in
+  `run_failure`.
+
+**2. PostgreSQL 16.15 to 16.16 (B2): prepared and rehearsed, NOT deployed.**
+- **The pin:** `x-postgres-image` is `timescale/timescaledb:2.31.2-pg16`. MEASURED 2026-12-17: it runs PG 16.16 with
+  TimescaleDB default 2.31.2, and it ships `timescaledb-2.31.0.so`. The backup image's `ARG` default follows it, and
+  `bench-bars.sh` now reads the tag from compose.
+- **Why 2.31.2:** the smallest step to 16.16, a TimescaleDB patch release. `2.32.3-pg16` exists (2026-12-10) and is a
+  minor upgrade, not taken.
+- **New `infra/pg-extension-update.sh`:** the deploy step. It runs `ALTER EXTENSION timescaledb UPDATE` in every
+  database that has the extension, each as a session's first command, and is idempotent.
+- **New `infra/drill-pg-bump.sh`:** the rehearsal, on throwaway `flowdesk-pgbump-*` containers. It takes three
+  fingerprints of one backup: F1 on the old image; F2 the same volume on the new image plus the update, which is the
+  deploy; F3 a fresh new-image container with the extension created at the dump's version, restore.sh, then the update.
+- **The backup used:** a fresh plain dump of the live database, `flowdesk_20261217T041803Z.dump` (`infra/backup.sh`,
+  read-only). The scheduled backups are age-encrypted, and the identity is not on this PC by design.
+- **MEASURED 2026-12-17: F1 = F2 = F3** over 11 lines (alembic 0016, 57,151 macro rows, 12,000 daily bars, 26,832 15m
+  bars, 5 splits, 119 distributions). The update moved `flowdesk`, `postgres` and `template1` from 2.31.0 to 2.31.2.
+  Evidence: `docs/evidence/2026-12-17-pg-16.16-drill.txt`. No `flowdesk-pgbump` container or volume was left.
+- **Kyle's steps** (a backup in B2 newer than the change, the deploy, post-checks including a fingerprint against the
+  evidence at the drill's cutoff, and rollback): `docs/RUNBOOK-IMAGE-CVE.md`, "The database image: 16.15 to 16.16".
+
+**3. No password in a URL or an argument (B3).**
+- **Compose:** `docker-compose.yml`'s `x-api-env` (api, worker, worker-ops, beat) and `migrate` carry `DATABASE_URL`
+  without the password and `PGPASSWORD: ${POSTGRES_PASSWORD}` beside it. asyncpg reads PGPASSWORD when the DSN has
+  none, which the test gate has relied on since 2026-12-13. The password's characters therefore no longer need
+  URL-encoding.
+- **Smokes:** smoke-slice3, -slice4 and -slice9 (two DSNs and a `-e POSTGRES_PASSWORD=value`), smoke-m2-slice2 and
+  -m2-slice3, and bench-bars (a literal throwaway) now pass it by name.
+- **The lint:** `backend/tools/password_lint.py` (run by `ci-checks.sh lint`) replaces the 2026-12-13 grep, which
+  covered two files. It scans every `infra/**/*.sh` and `docker-compose.yml` (44 files) for three things:
+  - a URL with a user:password part;
+  - `-e/--env NAME=value` for a PASSWORD name;
+  - a password variable's value anywhere but a plain assignment.
+- **Measured:** before the fixes it named exactly the 11 known sites; after, 0.
+- **Negative tests:** `backend/tests/test_password_lint.py` checks each forbidden shape, each allowed one, a password
+  planted in a scratch tree making `main` fail, and the real repo clean.
+
+**4. Password rotation:** `docs/RUNBOOK-POSTGRES-PASSWORD.md`. Bitwarden generates the value, letters and digits only,
+because `.env` is shell-sourced and Compose-interpolated. Then: stop the clients, psql's `\password` inside the
+container (it sends a SCRAM hash, so the value is in no argv, history or log), the `.env` edit in Notepad, `up -d`,
+and health checks. MEASURED 2026-12-17 for it: the live `pg_hba` is `local trust` and `host all all all
+scram-sha-256`, `password_encryption` is `scram-sha-256` and `log_statement` is `none`.
+
+**5. The backup image scan: NOT flipped to fail-build (blocked).** MEASURED 2026-12-17 (Grype `--only-fixed --fail-on
+high`, the backup image built FROM 2.31.2):
+- the Postgres findings are gone;
+- **35 fixable HIGH remain:**
+  - the Timescale base's Alpine packages: busybox and ssl_client, openssl 3.5.9-r1, krb5-libs, python3, sqlite-libs,
+    libxml2. Every fix is in Alpine's repository; the image predates them.
+  - Go: **our pinned rclone v1.76.0** (go1.27.3, golang.org/x/net v0.62.0; new since 2026-11-25's "none in rclone")
+    and the base's `timescaledb-parallel-copy`.
+- `2.32.3-pg16` still has 7 (busybox, krb5-libs, Go stdlib).
+
+The options are an `apk upgrade` block in `infra/backup/Dockerfile` (like the backend's 3b), an rclone bump (its runbook,
+with gpg verification) or a Timescale rebuild. Each is Kyle's call, so `fail-build: false` stays.
+
+**Smokes:**
+- smoke-m2-slice2 and smoke-backup-startup run locally in their own projects. They exercise the new compose env, 16.16
+  and the backup image built FROM 2.31.2. Results are in the report.
+- **Not run locally, on purpose:** smoke-slice3, -slice4, -slice9 and -m2-slice3. Each runs `docker compose up -d
+  --build` on the flowdesk project, which here would recreate the live stack on the new image: a deploy. CI runs
+  slice3 and slice9.
+- **slice4 and m2-slice3 run nowhere now.** Their edit is the same one-line DSN change as slice3's.
+
+**The falsified count stays six.** No plan number was contradicted. "None in rclone" (2026-11-25) was a scan result
+that new CVEs have since overtaken, not a falsified assumption.

@@ -3,8 +3,10 @@
 # level deep: each service's own `environment` would otherwise replace the shared one outright.
 x-api-env: &api-env
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
-  # Same URL-encoding caveat as migrate below; settings.py is where that gets fixed.
-  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?set in .env}:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/${POSTGRES_DB:?set in .env}
+  # The password is NOT in the URL (spec 2026-12-17 item 3): a URL is shown by `docker inspect`, in
+  # tracebacks and in logs. asyncpg reads PGPASSWORD when the DSN carries none.
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?set in .env}@postgres:5432/${POSTGRES_DB:?set in .env}
+  PGPASSWORD: ${POSTGRES_PASSWORD:?set in .env}
   REDIS_URL: redis://redis:6379/0
   # The API judges the worker canary's staleness, Beat schedules it: one variable feeds both, so they
   # cannot disagree about how often it runs (app/settings.py).
@@ -27,7 +29,7 @@ x-api-env: &api-env
 
 # The Postgres image is defined once, here. The backup container is built FROM it so its pg_dump is the
 # server's own version, and records it in each manifest (the version trap, docs/BACKUP.md).
-x-postgres-image: &postgres-image timescale/timescaledb:2.31.0-pg16
+x-postgres-image: &postgres-image timescale/timescaledb:2.31.2-pg16
 
 x-api-base: &api-base
   build: ./backend
@@ -100,14 +102,16 @@ services:
     # DECISION: a one-shot service, not a dependency of `api`. /health/live must stay up when
     # Postgres is down (slice 2), so the API never waits on migrations; slice 6's /health/ready
     # will report "migrations not applied" instead. restart "no" because it exits 0 by design.
-    # DATABASE_URL is assembled here; a password with URL-reserved characters must be encoded.
+    # DATABASE_URL is assembled here, without the password (PGPASSWORD below; spec 2026-12-17 item 3), so a
+    # password with URL-reserved characters needs no encoding any more.
     build: ./backend
     # M2 slice 3: after the migrations, seed the reference tables and extend trading sessions
     # (python -m app.seed). Idempotent and insert-only, so every `up` is safe. A seeding failure
     # fails this service, which is the loud outcome we want; seeding drift is only logged.
     command: ["sh", "-c", "alembic upgrade head && python -m app.seed"]
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?set in .env}:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/${POSTGRES_DB:?set in .env}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?set in .env}@postgres:5432/${POSTGRES_DB:?set in .env}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set in .env}
       # The seed registers each declared feed in providers_health (IDEA-026), so it needs to know
       # whether the fake's feed is declared.
       FAKE_PROVIDER_ENABLED: ${FAKE_PROVIDER_ENABLED:-false}

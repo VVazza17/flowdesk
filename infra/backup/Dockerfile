@@ -4,7 +4,7 @@
 # the archives it writes restore on that image (the version trap in docs/BACKUP.md). The tag is defined
 # once, in docker-compose.yml, and arrives as a build argument; the default below only serves a plain
 # `docker build` by hand and is not a second definition to keep in step.
-ARG POSTGRES_IMAGE=timescale/timescaledb:2.31.0-pg16
+ARG POSTGRES_IMAGE=timescale/timescaledb:2.31.2-pg16
 FROM ${POSTGRES_IMAGE}
 
 # DECISION: the apk packages float at build time (the base is an exact tag; Alpine's repository is not). None of

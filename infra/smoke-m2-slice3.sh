@@ -71,13 +71,13 @@ trap cleanup EXIT
 psql_db "$POSTGRES_DB" -c "CREATE DATABASE \"$scratch\"" >/dev/null
 psql_db "$POSTGRES_DB" -c "CREATE DATABASE \"$bare\"" >/dev/null
 docker compose run --rm -T \
-  -e DATABASE_URL="postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${scratch}" \
+  -e DATABASE_URL="postgresql+asyncpg://${POSTGRES_USER}@postgres:5432/${scratch}" \
   migrate >/dev/null 2>&1 || fail "migrate + seed failed on an empty database"
 check_seeded "$scratch"
 
 # Migrated but NOT seeded: the tables exist and are empty, so the seed is what fills them.
 docker compose run --rm -T --entrypoint alembic \
-  -e DATABASE_URL="postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${bare}" \
+  -e DATABASE_URL="postgresql+asyncpg://${POSTGRES_USER}@postgres:5432/${bare}" \
   migrate upgrade head >/dev/null 2>&1 || fail "alembic upgrade head failed on the bare database"
 expect "$bare" "symbols without the seed" "select count(*) from symbols" 0
 expect "$bare" "sessions without the seed" "select count(*) from trading_sessions" 0

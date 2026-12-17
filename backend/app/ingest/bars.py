@@ -107,6 +107,16 @@ class DeadSymbols(EmptyResult):
     """Symbols that returned nothing today (D4): the run fails and names them."""
 
 
+class HeldTwice(EmptyResult):
+    """The repeated-holds rule (Kyle's spec 2026-12-17, item 1): this poll HELD the symbol (no row
+    for today in its daily frame) and so did the previous run of the same poll. One hold is a
+    warning; the second in a row fails the run, after the good symbols' rows are written (D4)."""
+
+
+class HeldTwiceSymbols(EmptyResult):
+    """Symbols held in two runs of the same poll in a row: the run fails and names them."""
+
+
 class LikelyGoneSymbols(EmptyResult):
     """Symbols empty for LIKELY_GONE_SESSIONS or more sessions (D4): the run fails, names them, and
     says how they leave a universe. Never automatic."""
@@ -560,8 +570,9 @@ def run_failure(failures: Sequence[SymbolFailure]) -> ProviderError | None:
     """The one exception that fails the run after the good symbols' rows are written (D4).
 
     Its text is FlowDesk's own: the tickers and what was wrong, never anything the library said.
-    DECISION: precedence is broken data, then likely gone, then empty today. Broken data means an
-    assumption of this client failed and comes first; every group is still named in the text.
+    DECISION: precedence is broken data, then likely gone, then held twice (2026-12-17), then empty
+    today. Broken data means an assumption of this client failed and comes first; every group is
+    still named in the text.
     """
     if not failures:
         return None
@@ -572,9 +583,10 @@ def run_failure(failures: Sequence[SymbolFailure]) -> ProviderError | None:
     unbackfilled = sorted(by_kind.get(NotBackfilled, []))
     gone = sorted(by_kind.get(LikelyGone, []))
     empty = sorted(by_kind.get(EmptyToday, []))
+    held_twice = sorted(by_kind.get(HeldTwice, []))
     # Never dropped: a failure of a type this function does not know is still named, and fails
     # the run as broken data (step 6 found NotBackfilled falling through to an empty DeadSymbols).
-    known = (SchemaMismatch, NotBackfilled, LikelyGone, EmptyToday)
+    known = (SchemaMismatch, NotBackfilled, LikelyGone, EmptyToday, HeldTwice)
     other = sorted(f.ticker for f in failures if not isinstance(f.error, known))
     parts = []
     if broken:
@@ -591,6 +603,11 @@ def run_failure(failures: Sequence[SymbolFailure]) -> ProviderError | None:
             f"empty for {LIKELY_GONE_SESSIONS} or more sessions, suspected gone (an operator "
             "closes its universe membership; never automatic): " + ", ".join(gone)
         )
+    if held_twice:
+        parts.append(
+            "held in two runs of this poll in a row (no row for today in its daily frame at "
+            "either): " + ", ".join(held_twice)
+        )
     if empty:
         parts.append("no rows in this batch for: " + ", ".join(empty))
     text = "; ".join(parts)
@@ -600,4 +617,6 @@ def run_failure(failures: Sequence[SymbolFailure]) -> ProviderError | None:
         return NotBackfilled(text)
     if gone:
         return LikelyGoneSymbols(text)
+    if held_twice:
+        return HeldTwiceSymbols(text)
     return DeadSymbols(text)

@@ -160,10 +160,116 @@ order:
 5. CI.
 
 **Then set `fail-build: true` on that step**, and from then on this runbook applies to the backup image as it does to
-the backend.
+the backend. **Status 2026-12-17: steps 1 and 2 done; step 3 prepared and rehearsed, not deployed; the scan is still not
+clear after it, so `fail-build` stays `false`** ("The database image: 16.15 to 16.16" below).
 
 The Alpine packages (`age`, `curl`, `jq`, `tzdata`, `bash`) still float at build time. rclone does not: it is pinned
 (below).
+
+## The database image: 16.15 to 16.16 (prepared 2026-12-17; Kyle deploys)
+
+**What changed in the repo (spec `docs/specs/2026-12-17-m2-close.md`, item 2).** The one definition,
+`x-postgres-image` in `docker-compose.yml`, is `timescale/timescaledb:2.31.2-pg16` (was `2.31.0-pg16`). MEASURED
+2026-12-17: that image runs PostgreSQL 16.16 and its TimescaleDB default is 2.31.2; it also ships the 2.31.0 library,
+so a database made on 2.31.0 starts on it as it is and is then moved by `ALTER EXTENSION timescaledb UPDATE`. The backup
+image is built FROM the same tag (its pg_dump becomes 16.16) and `infra/bench-bars.sh` reads the tag from compose.
+**Not deployed**: the stack keeps running 2.31.0-pg16 until the steps below.
+
+**Why `2.31.2` and not the newest (`2.32.3-pg16`, 2026-12-10).** The smallest step that reaches 16.16: a TimescaleDB
+patch release, no minor upgrade. A minor upgrade is a separate decision with its own changelog to read.
+
+**Rehearsed** by `bash infra/drill-pg-bump.sh <dump>` on throwaway containers (`flowdesk-pgbump-*`; never the
+flowdesk project). One backup, three fingerprints (`infra/drill-fingerprint.sql`), which must be identical:
+- **F1:** restored on the dump's own image;
+- **F2:** that same data directory on the new image, then `infra/pg-extension-update.sh`. This is the deploy below.
+- **F3:** a fresh new-image container with the extension created at the dump's version, restored by `restore.sh`,
+  then updated. This is a pre-bump backup restored after the bump.
+
+MEASURED 2026-12-17 on `flowdesk_20261217T041803Z.dump` (alembic 0016, 57,151 macro rows, 12,000 daily and 26,832 15m
+bars): F1 = F2 = F3. The evidence is in `docs/evidence/2026-12-17-pg-16.16-drill.txt`.
+
+**The version trap after the bump.** A backup taken BEFORE the deploy says `timescaledb_version=2.31.0`, and
+`restore.sh` refuses it on a 2.31.2 target as before. Two ways to restore one:
+- restore it on `2.31.0-pg16`, as its manifest's `image=` says;
+- or do what F3 did: create the database, run `CREATE EXTENSION timescaledb VERSION '2.31.0'` in it, run `restore.sh`
+  (it then sees 2.31.0 and accepts), and finish with `bash infra/pg-extension-update.sh`.
+
+### The deploy, in order (Kyle)
+
+**(a) Before anything: a backup newer than this change is in B2.** After the commit that carries this change, wait for
+the next scheduled backup (03:00 ET) and its copy, then:
+
+```
+curl -s http://127.0.0.1:8000/health/data | python -m json.tool
+```
+
+Check three things under `backups`:
+- `copy.copied_through` is a name stamp later than the commit;
+- `copy.last_attempt_failed` is `false`;
+- `copy.tampered` is `false`.
+
+Do not go on otherwise.
+
+**(b) Deploy 16.16.** On the desktop, from the repo root, with the commit pulled:
+
+```
+docker compose -p flowdesk stop api worker worker-ops beat backup
+bash infra/backup.sh
+docker compose -p flowdesk up -d postgres
+bash infra/pg-extension-update.sh
+docker compose -p flowdesk up -d --build
+```
+
+1. The writers stop first, so nothing writes between the safety dump and the image swap.
+2. `infra/backup.sh` takes a plain safety dump on 16.15 into `dumps/`. It prints its path; keep the path. It is the
+   rollback point.
+3. `up -d postgres` recreates only Postgres, on the new image, with the same `pgdata` volume. A minor version needs
+   no dump and restore.
+4. `pg-extension-update.sh` must print `timescaledb 2.31.0 -> 2.31.2` for `flowdesk`, `postgres` and `template1`,
+   and for any other database that has the extension. It stops on the first failure.
+5. `up -d --build` rebuilds the backend and the backup image (FROM 2.31.2), runs `migrate` and recreates every
+   service. The same commit carries migration 0017 and the URL-less `DATABASE_URL`.
+
+**(c) Password rotation**, if it is done now: `docs/RUNBOOK-POSTGRES-PASSWORD.md`. It is independent of the bump;
+doing it after (b) means one restart covers the image, and the rotation's own restart comes after.
+
+**(d) Post-checks:**
+
+```
+curl -s http://127.0.0.1:8000/health/ready
+docker compose -p flowdesk exec -T postgres psql -U flowdesk -d flowdesk -Atc "select current_setting('server_version'), (select extversion from pg_extension where extname='timescaledb'), (select version_num from alembic_version)"
+docker compose -p flowdesk logs --since 15m backup | grep backup_scheduler_started
+docker compose -p flowdesk exec -T postgres psql -U flowdesk -d flowdesk -Atq -v cutoff=2026-12-17T04:18:03Z -f - < infra/drill-fingerprint.sql
+```
+
+1. `/health/ready` says `"status":"ok"`.
+2. The `psql` line prints `16.16|2.31.2|0017`.
+3. The backup scheduler has started again.
+4. The fingerprint at the drill's cutoff matches `docs/evidence/2026-12-17-pg-16.16-drill.txt` line for line, except
+   two lines that the new migration changes: `alembic 0017` (was 0016) and `insert_only_triggers 33` (was 30; 0017's
+   `bar_holds` adds three).
+5. The next scheduled backup's manifest says `image=timescale/timescaledb:2.31.2-pg16`, `postgres_version=16.16` and
+   `timescaledb_version=2.31.2`, and its copy succeeds (`copy.copied_through` moves).
+
+**Rollback.** There is no in-place way back. The 2.31.0 image has no 2.31.2 library, so once (b) step 4 has run, the
+old image cannot open this data directory. Going back means restoring the step-2 safety dump on `2.31.0-pg16` into an
+empty volume (`docs/BACKUP.md`, "Restoring"). That wipes the volume, so it is irreversible and Kyle's call. Before
+step 4, a rollback is just the old tag and `up -d postgres`.
+
+**The backup image's scan after the bump (spec item 5): still not clear, stays report-only.** MEASURED 2026-12-17 with
+Grype (`--only-fixed --fail-on high`) on the backup image built FROM 2.31.2:
+- The Postgres findings are gone (`postgresql16` 16.15, 38 findings).
+- 35 fixable HIGH matches remain. They are in the Timescale base's Alpine packages (busybox and ssl_client
+  1.37.0-r31, libssl3/libcrypto3 3.5.9-r1, krb5-libs 1.22.3-r0, python3 3.14.10-r1, sqlite-libs 3.53.4-r0,
+  libxml2 2.13.9-r2). Alpine's repository already has every fix; the image was built before them.
+- More are in Go: our pinned `rclone` v1.76.0 (go1.27.3, golang.org/x/net v0.62.0) and the base's
+  `timescaledb-parallel-copy` (go1.27.3).
+- The newest base, `2.32.3-pg16`, still has 7 (busybox, krb5-libs, Go stdlib).
+
+Clearing them needs one of these. Each is a decision, so `fail-build` stays `false`:
+- an `apk upgrade` patch block in `infra/backup/Dockerfile`, like the backend's step 3b;
+- a newer rclone, per the rclone bump below;
+- a Timescale rebuild.
 
 ## rclone (the B2 uploader): the bump
 

@@ -30,6 +30,7 @@ from app.ingest.bars import (
     INTRADAY_15M,
     NEW_YORK,
     DeadSymbols,
+    HeldTwiceSymbols,
     NotBackfilled,
     SymbolFailure,
     SymbolsFailed,
@@ -694,3 +695,120 @@ def test_both_bars_feeds_go_stale_after_four_days() -> None:
     stale = settings.feed_stale_after()
     assert stale[("yfinance", "bars_daily")] == timedelta(days=4)
     assert stale[("yfinance", "bars_15m")] == timedelta(days=4)
+
+
+# --- repeated holds (Kyle's spec 2026-12-17, item 1; acceptance B1) ------------------------------
+#
+# A poll that HOLDS a symbol (no row for today in its daily frame) succeeds and counts it; the next
+# run of the same poll holding the same symbol fails, naming it. Rule 9 (CLAUDE.md): the lookup is
+# keyed by poll task and by symbol, and each test gives a second key whose hold would WIN a lost
+# filter: another symbol's hold in the previous run, another poll's run in between.
+
+
+def daily_polls_ready(url: str) -> None:
+    only_map(url, THREE)
+    backfill(url, DAILY, THREE, Download(), now=et(2026, 11, 18, 9, 5))  # settled through 11-16
+
+
+def statuses(url: str, task_name: str) -> list[str]:
+    return [
+        r.status
+        for r in rows(
+            url, "SELECT status FROM task_runs WHERE task_name = :n ORDER BY id", n=task_name
+        )
+    ]
+
+
+def holds_recorded(url: str) -> list[tuple[str, str]]:
+    return [
+        (r.task_name, r.ticker)
+        for r in rows(
+            url,
+            "SELECT t.task_name, s.ticker FROM bar_holds h "
+            "JOIN task_runs t ON t.id = h.task_run_id "
+            "JOIN symbols s ON s.id = h.symbol_id ORDER BY h.task_run_id, s.ticker",
+        )
+    ]
+
+
+def test_repeated_hold_rule_hold_then_ok_then_hold_never_fails(db: str) -> None:
+    daily_polls_ready(db)
+    first, error, _ = do_poll(db, DAILY, Download(without_today=["XLK"]))
+    assert error is None and set(first.held) == {"XLK"} and first.failed == []  # a warning only
+    ok, error, _ = do_poll(db, DAILY, Download())
+    assert error is None and ok.held == {} and ok.failed == []
+    # hold -> ok -> hold: the run before this one held nothing, so this is a first hold again.
+    third, error, _ = do_poll(db, DAILY, Download(without_today=["XLK"]))
+    assert error is None and set(third.held) == {"XLK"} and third.failed == []
+    assert statuses(db, BARS_DAILY_POLL) == ["succeeded"] * 3
+    assert holds_recorded(db) == [(BARS_DAILY_POLL, "XLK"), (BARS_DAILY_POLL, "XLK")]
+
+
+def test_repeated_hold_rule_hold_then_hold_fails_the_second_run_once(db: str) -> None:
+    # XLK is held twice in a row; QQQ, held only by the first run, is a second key whose earlier
+    # hold must neither fail it now nor stop its rows being written in the failing run (D4).
+    daily_polls_ready(db)
+    _, error, _ = do_poll(db, DAILY, Download(without_today=["XLK", "QQQ"]))
+    assert error is None
+    qqq_before = stored_daily(db, "QQQ")
+    report, error, _ = do_poll(db, DAILY, Download(without_today=["XLK"]))
+    assert isinstance(error, HeldTwiceSymbols)
+    assert str(error).count("XLK") == 1 and "QQQ" not in str(error) and "SPY" not in str(error)
+    assert report.failed == ["XLK"]
+    assert stored_daily(db, "QQQ") == qqq_before + 1  # its 11-17 bar, written by the failing run
+    assert statuses(db, BARS_DAILY_POLL) == ["succeeded", "failed"]  # once: the second run only
+    assert [
+        r.status
+        for r in rows(
+            db,
+            "SELECT i.status FROM ingestion_runs i JOIN task_runs t ON t.id = i.task_run_id "
+            "WHERE t.task_name = :n ORDER BY i.id",
+            n=BARS_DAILY_POLL,
+        )
+    ] == ["succeeded", "failed"]
+
+
+def test_repeated_hold_rule_holds_on_different_symbols_never_fail(db: str) -> None:
+    # Rule 9, the symbol key: the previous run held XLK, this one holds SPY. A lookup that lost its
+    # symbol key would find XLK's hold and fail SPY.
+    daily_polls_ready(db)
+    _, error, _ = do_poll(db, DAILY, Download(without_today=["XLK"]))
+    assert error is None
+    report, error, _ = do_poll(db, DAILY, Download(without_today=["SPY"]))
+    assert error is None and set(report.held) == {"SPY"} and report.failed == []
+    assert statuses(db, BARS_DAILY_POLL) == ["succeeded", "succeeded"]
+
+
+def test_repeated_hold_rule_compares_only_with_the_previous_run_of_the_same_poll(db: str) -> None:
+    # Rule 9, the task key. The 15m poll's run is never "the previous run" of the daily poll: its
+    # hold of XLK must not make the daily poll's first hold a second one, and a 15m run that held
+    # nothing, between two daily holds, must not break them apart.
+    daily_polls_ready(db)
+    backfill(db, INTRADAY_15M, THREE, Download(), now=et(2026, 11, 18, 9, 5))
+    _, error, _ = do_poll(db, INTRADAY_15M, Download(without_today=["XLK"]))
+    assert error is None
+    _, error, _ = do_poll(db, DAILY, Download(without_today=["XLK"]))
+    assert error is None  # the daily poll's first hold of XLK
+    _, error, _ = do_poll(db, INTRADAY_15M, Download())
+    assert error is None
+    report, error, _ = do_poll(db, DAILY, Download(without_today=["XLK"]))
+    assert isinstance(error, HeldTwiceSymbols) and report.failed == ["XLK"]
+    assert statuses(db, BARS_15M_POLL) == ["succeeded", "succeeded"]
+    assert statuses(db, BARS_DAILY_POLL) == ["succeeded", "failed"]
+
+
+def test_repeated_hold_rule_never_judges_a_backfill(db: str) -> None:
+    # Two backfills before the open hold every symbol; each succeeds (the rule is the polls').
+    for _ in range(2):
+        report, error, _ = backfill(db, DAILY, THREE, Download(today=None), now=et(2026, 11, 19, 8))
+        assert error is None and set(report.held) == set(THREE) and report.failed == []
+    assert holds_recorded(db) == []
+
+
+def test_run_failure_names_a_repeated_hold_after_broken_data() -> None:
+    from app.ingest.bars import HeldTwice
+
+    held = run_failure([SymbolFailure("XLK", HeldTwice("x"))])
+    assert isinstance(held, HeldTwiceSymbols) and str(held).endswith(": XLK")
+    both = run_failure([SymbolFailure("XLK", HeldTwice("x")), SymbolFailure("ABC", Transient("x"))])
+    assert isinstance(both, SymbolsFailed) and "XLK" in str(both) and "ABC" in str(both)

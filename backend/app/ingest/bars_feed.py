@@ -29,11 +29,14 @@ symbol unless this run's daily `actions=True` frame (the daily batch itself, or 
 split check) has today's row for that symbol: until it does, a split or distribution effective
 at today's open is invisible. Otherwise the symbol is HELD: nothing is written for it (bars,
 splits, distributions), the run still succeeds, and `Report.held` counts per symbol the settled
-bars it did not accept. Polls, and both backfills. Today's row is read only for its split and
-distribution values, never for its prices (its Open moved between 09:35 and 10:05 for 22 of 24
-symbols, MEASURED). Residual risk, ASSUMED and accepted (Kyle): Yahoo adjusting history over a
-weekend or holiday for a split dated the next session is seen by nothing before the open; the
-next morning's inclusive re-check fails that symbol loudly (a re-fetched price differs).
+bars it did not accept. Polls, and both backfills. **Two runs of the same poll in a row holding a
+symbol fail the second run** (Kyle's spec 2026-12-17, item 1; `bar_holds`, migration 0017): one hold
+is a warning, the repeat is named like a dead symbol. Backfills are never judged this way.
+Today's row is read only for its split and distribution values, never for its prices (its Open
+moved between 09:35 and 10:05 for 22 of 24 symbols, MEASURED). Residual risk, ASSUMED and
+accepted (Kyle): Yahoo adjusting history over a weekend or holiday for a split dated the next
+session is seen by nothing before the open; the next morning's inclusive re-check fails that
+symbol loudly (a re-fetched price differs).
 """
 
 from collections.abc import Callable, Iterable, Sequence
@@ -51,6 +54,7 @@ from app.ingest.bars import (
     INTRADAY_15M,
     NEW_YORK,
     BatchResult,
+    HeldTwice,
     NotBackfilled,
     SymbolFailure,
     classify_dead,
@@ -58,7 +62,7 @@ from app.ingest.bars import (
     run_failure,
 )
 from app.ingest.budget import Limiter, RedisSpacingLimiter, SetPttlRedis, wait_bound
-from app.ingest.errors import ProviderError
+from app.ingest.errors import NotRecorded, ProviderError
 from app.ingest.runner import FeedContext, FeedResult, RetryPolicy, run_feed
 from app.ingest.yfinance_client import (
     Download,
@@ -70,6 +74,7 @@ from app.models.ops import BackfillRun
 from app.services import bars_store
 from app.services.bars_store import Coverage
 from app.tasks.names import STATUS_FAILED, STATUS_RUNNING, STATUS_SUCCEEDED
+from app.tasks.runs import current_task_run_id
 
 log = structlog.get_logger(__name__)
 
@@ -338,6 +343,24 @@ async def run_bars(
                 if parsed:
                     window.extend([min(parsed), max(parsed)])
                 failures += [*result.failures, *counts.mismatched, *dead]
+            if mode == POLL and no_today:
+                # The repeated-holds rule (Kyle's spec 2026-12-17, item 1): a symbol this poll held
+                # that the previous run of the same poll held too fails the run, named, after the
+                # good symbols' rows are written (D4). One hold alone stays a warning (Report.held).
+                # DECISION: "consecutive" is two runs of the same poll task in a row, whether Beat
+                # or `celery call` started them: both leave the same task_runs row, and a run by
+                # hand that still finds no row for today is the same evidence. Backfills never
+                # count.
+                task_run_id = current_task_run_id.get()
+                if task_run_id is None:
+                    raise NotRecorded("a poll outside a recorded task cannot judge its holds")
+                again = await bars_store.record_holds(
+                    engine, task_run_id, {p: by_provider[p] for p in no_today}, report.held
+                )
+                failures += [
+                    SymbolFailure(p, HeldTwice(f"{p}: held in two runs of this poll in a row"))
+                    for p in sorted(again)
+                ]
             report.failed = sorted({*report.failed, *(f.ticker for f in failures)})
             error = run_failure(failures)
             if error is not None:

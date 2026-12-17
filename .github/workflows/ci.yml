@@ -105,6 +105,8 @@ jobs:
       # openssl, ...) and in Alpine's age package (old golang.org/x/crypto), none in rclone. Fixing the base is a
       # Timescale image bump, a version decision with restore consequences (docs/BACKUP.md, the version trap), not
       # this slice's. When the findings are cleared, set fail-build: true like the step above.
+      # 2026-12-17: the 16.16 bump (2.31.2-pg16, prepared, not deployed) clears postgresql16, but 35 fixable HIGH remain
+      # (Alpine packages in the base, rclone v1.76.0's and the base's Go); still report-only (docs/RUNBOOK-IMAGE-CVE.md).
       - run: cp .env.example .env
       - run: docker compose -p flowdesk build backup
       - uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2

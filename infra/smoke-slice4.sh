@@ -32,7 +32,7 @@ trap cleanup EXIT
 psql_db "$POSTGRES_DB" -c "CREATE DATABASE \"$scratch\"" >/dev/null
 
 docker compose run --rm -T \
-  -e DATABASE_URL="postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${scratch}" \
+  -e DATABASE_URL="postgresql+asyncpg://${POSTGRES_USER}@postgres:5432/${scratch}" \
   migrate >/dev/null 2>&1 || fail "alembic upgrade head failed on an empty database"
 
 ver=$(psql_db "$scratch" -c "select version_num from alembic_version")

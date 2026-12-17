@@ -16,7 +16,7 @@ export MSYS_NO_PATHCONV=1
 BUDGET_GB="${BUDGET_GB:-15}"
 NAME=benchpg2
 VOL=benchpg2-data
-IMG=timescale/timescaledb:2.31.0-pg16
+IMG=$(sed -n 's/^x-postgres-image: &postgres-image //p' "$(dirname "$0")/../docker-compose.yml" | tr -d '\r')   # the stack's image (2.31.0-pg16 until 2026-12-17)
 OUT="${OUT:-bench-bars.out}"
 FLAG="$(mktemp -u)"
 
@@ -58,8 +58,9 @@ q()  { check; docker exec -i "$NAME" psql -U postgres -d bench -v ON_ERROR_STOP=
 say() { echo "$@" | tee -a "$OUT"; }
 
 docker rm -f "$NAME" >/dev/null 2>&1; docker volume rm "$VOL" >/dev/null 2>&1
+export POSTGRES_PASSWORD=bench   # a throwaway, still passed by name (spec 2026-12-17 item 3)
 docker run -d --name "$NAME" -v "$VOL":/var/lib/postgresql/data \
-  -e POSTGRES_PASSWORD=bench "$IMG" >/dev/null || exit 1
+  -e POSTGRES_PASSWORD "$IMG" >/dev/null || exit 1
 for i in $(seq 60); do docker exec "$NAME" pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done
 sleep 3
 docker exec "$NAME" psql -U postgres -c "create database bench" >/dev/null

@@ -90,9 +90,13 @@ and v3 for this key, v4 answers; `check_key` is on v4, judged from a redacted ca
 which the self-test and the stand-in are built from: **stand-ins answer in a captured shape, never a hand-written one**; a 400 is
 `ApiRefused` (exit 76, pages, built 2026-12-13); `B2_ENDPOINT` without `https://` is refused; `bash infra/mutation-check.sh b2-shell`): `infra/backup/verify-destination.sh` is the real-bucket
   probe (write mode on this PC, `--read` on the laptop). **The backup image's CI scan is REPORT-ONLY** (fixable HIGH in the
-  Timescale base, which is also the stack's Postgres, and in Alpine's `age`; none in rclone). **The bump to 16.16 is approved
+  Timescale base, which is also the stack's Postgres; since 2026-12-17 also in our pinned rclone v1.76.0's Go (go1.27.3, x/net v0.62.0);
+  NOT cleared by 16.16: 35 remain, Alpine packages and Go, `docs/RUNBOOK-IMAGE-CVE.md`; clearing them is Kyle's decision). **The bump to 16.16 is approved
   for AFTER IDEA-029's drill passes, never before (Kyle, 2026-11-26): drill, then a fresh verified backup, then the bump per
-  the runbook (with any TimescaleDB extension update), then gate and CI. The scan stays report-only until then.** (Drill passed 2026-12-16; the bump is not yet done.) It closes on the drill in `docs/BACKUP.md` (Parts A to C: Kyle's setup, one unattended backup, restore on the
+  the runbook (with any TimescaleDB extension update), then gate and CI. The scan stays report-only until then.** (Drill passed 2026-12-16. **The bump is PREPARED and REHEARSED, NOT DEPLOYED (2026-12-17):** compose pins
+  `timescale/timescaledb:2.31.2-pg16` (PG 16.16, TimescaleDB 2.31.2); `infra/drill-pg-bump.sh` gave identical fingerprints on 16.15,
+  in place on 16.16 and restored on 16.16 (`docs/evidence/2026-12-17-pg-16.16-drill.txt`); the live stack still runs 2.31.0-pg16 until
+  Kyle's deploy, `docs/RUNBOOK-IMAGE-CVE.md` "The database image: 16.15 to 16.16", which runs `infra/pg-extension-update.sh`.) It closes on the drill in `docs/BACKUP.md` (Parts A to C: Kyle's setup, one unattended backup, restore on the
   laptop with matching fingerprints) **and on the tamper check ignoring lifecycle hides** (BUILT 2026-12-13, judged by each marker's own time; deploy before
   the first real upload turns 31 days old) **and on a spending-cap refusal paging as `CapExceeded`,
   not `AuthRefused`** (BUILT 2026-12-13, from the response body; ASSUMED for S3 and rclone until one is seen). **All met: IDEA-029 CLOSED 2026-12-16**, the desktop
@@ -210,6 +214,9 @@ which the self-test and the stand-in are built from: **stand-ins answer in a cap
   `ingest.bars_15m_poll`; dev stack: 15m backfill 26,208 bars, one manual run of each poll (0 rows, 0 volume revisions at 00:11 ET).
   Bars entry points use `yfinance_limiter` (wait bound two spacings: a 60 s bound refused the 15m run's second slot, MEASURED). F-6a
   closed 2026-11-20: 58 days (`intraday_floor`), and an all-refused batch is named per symbol. F-6b closed 2026-11-24 (next bullet).
+  **Repeated holds (2026-12-17, migration 0017 `bar_holds`):** a poll that holds a symbol (no row for today) succeeds, records the hold;
+  the NEXT run of the SAME poll task holding the SAME symbol fails the run (`HeldTwiceSymbols`, good symbols still written, D4).
+  Backfills are never judged. Keyed by task name and symbol (rule 9; `bash infra/mutation-check.sh m2-close-holds`, 9 mutants).
 - **F-6b closed: F3 late arrivals and the rolled-off exemption are built (2026-11-24; ADR-0003, Addendum 2026-11-24).** The two ICE BofA
   series are declared `rolling_window` in `settings.FRED_SERIES` (only they). Their stored periods older than the latest vintage's earliest
   observation are **rolled off**: exempt from rule 3, and from rule 5 for vintages older than FRED's earliest listed date. The stored rows are
@@ -239,7 +246,8 @@ which the self-test and the stand-in are built from: **stand-ins answer in a cap
 - **The worker and provider half of the M1 gate moves to M2's gate** (IDEA-032, a relocation and not a waiver). The gate says "killing Redis/worker/provider", and
   no worker or provider exists until M2, so it can't pass at M1. Only Redis was killed and verified. M2's gate
   must not pass until killing the worker and a provider each produce a documented health state (add them to
-  `docs/HEALTH.md`). The frozen §16 still says the old thing until a correction release. M2 is in progress (slices 0 and 1 done 2026-11-08: the base-image pin, and the Celery worker and Beat with a
+  `docs/HEALTH.md`). The frozen §16 still says the old thing until a correction release. M2 is in progress; **the M2 close spec (`docs/specs/2026-12-17-m2-close.md`) is built 2026-12-17**, waiting on Kyle's deploy of
+  16.16, the password rotation and his gate call (slices 0 and 1 done 2026-11-08: the base-image pin, and the Celery worker and Beat with a
   health check keyed on a canary task's recent completions, so a wedged worker degrades `/health/ready` and
   pages; the worker half of IDEA-032 is therefore done, the provider half is slice 4's; slice 2, the
   scheduled backups, is CLOSED (2026-12-16, after the desktop drill); slice 3, reference tables, is built (2026-11-10);
@@ -473,6 +481,10 @@ bash infra/smoke-m2-slice6-poll.sh # M2 slice 6 step 6: both polls through the r
 docker compose exec -T postgres psql -U flowdesk -d <db> -Atq -v cutoff=<stamp> -f - < infra/drill-fingerprint.sql   # IDEA-029 drill (docs/BACKUP.md)
 bash infra/backup.sh              # dump + manifest into dumps/. Restoring and the version trap: docs/BACKUP.md
 bash infra/restore.sh dumps/<name>.dump --db <new-or-empty-db>   # refuses a non-empty target
+bash infra/drill-pg-bump.sh dumps/<name>.dump   # a database image bump rehearsed on throwaway containers (flowdesk-pgbump-*): 3 fingerprints must match
+bash infra/pg-extension-update.sh  # after a database image bump: ALTER EXTENSION timescaledb UPDATE in every database (the deploy step)
+# Passwords: never in a URL or an argument under infra/ or in docker-compose.yml (backend/tools/password_lint.py, run by lint). By name: -e PGPASSWORD.
+# Rotating POSTGRES_PASSWORD: docs/RUNBOOK-POSTGRES-PASSWORD.md (Kyle only).
 bash infra/restore-backup.sh --from-b2 [<name>.tar.age] --identity <age key> --db <new-or-empty-db>   # a scheduled backup, on the laptop, read key in .env
 MSYS_NO_PATHCONV=1 docker compose -p flowdesk exec -u postgres backup /opt/backup/verify-destination.sh   # real-bucket probe (write key); --read on the laptop
 bash infra/mutation-check.sh m2-slice6-step2   # rule 9 mutations in a copy of backend/ (backend/tools/mutate.py); each must be caught

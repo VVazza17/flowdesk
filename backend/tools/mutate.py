@@ -64,6 +64,77 @@ HEALTH = "app/services/health.py"
 PROBES = "app/services/health_probes.py"
 
 SUITES: dict[str, tuple[str, list[Mutation]]] = {
+    # The repeated-holds rule (Kyle's spec 2026-12-17, item 1; acceptance B1): every key of the
+    # previous-run lookup (CLAUDE.md rule 9), the ordering, and each step of the rule.
+    "m2-close-holds": (
+        "tests/test_bars_feed.py",
+        [
+            Mutation(
+                "the per-symbol key is lost (any hold in the previous run counts for every symbol)",
+                STORE,
+                "    return {p for p, sid in held.items() if sid in before}",
+                "    return {p for p, sid in held.items() if before}",
+                "repeated_hold",
+            ),
+            Mutation(
+                "the task key is lost (the other poll's run can be 'the previous run')",
+                STORE,
+                ".where(TaskRun.task_name == own_name, TaskRun.id < task_run_id)",
+                ".where(TaskRun.id < task_run_id)",
+                "repeated_hold",
+            ),
+            Mutation(
+                "the run is its own previous run (id < this run's dropped)",
+                STORE,
+                ".where(TaskRun.task_name == own_name, TaskRun.id < task_run_id)",
+                ".where(TaskRun.task_name == own_name)",
+                "repeated_hold",
+            ),
+            Mutation(
+                "the OLDEST run of the poll is taken as the previous one",
+                STORE,
+                "                .order_by(TaskRun.id.desc())\n                .limit(1)",
+                "                .order_by(TaskRun.id)\n                .limit(1)",
+                "repeated_hold",
+            ),
+            Mutation(
+                "a run's holds are never recorded",
+                STORE,
+                "        await conn.execute(\n            pg_insert(BarHold)",
+                "        False and await conn.execute(\n            pg_insert(BarHold)",
+                "repeated_hold",
+            ),
+            Mutation(
+                "backfills are judged too",
+                FEED_PY,
+                "            if mode == POLL and no_today:",
+                "            if no_today:",
+                "repeated_hold",
+            ),
+            Mutation(
+                "a repeated hold does not fail the run",
+                FEED_PY,
+                "                    for p in sorted(again)\n                ]",
+                "                    for p in sorted(again)\n"
+                "                    if False\n                ]",
+                "repeated_hold",
+            ),
+            Mutation(
+                "run_failure reports a repeated hold as dead symbols",
+                BARS,
+                "    if held_twice:\n        return HeldTwiceSymbols(text)\n",
+                "",
+                "repeated_hold",
+            ),
+            Mutation(
+                "run_failure drops a repeated hold from the text",
+                BARS,
+                '            "either): " + ", ".join(held_twice)',
+                '            "either): "',
+                "repeated_hold",
+            ),
+        ],
+    ),
     # The B2 off-box copy's health (2026-11-25): every keyed read, and the budget lines.
     "b2-backup": (
         "tests/test_backup_health.py",

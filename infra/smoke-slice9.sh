@@ -116,7 +116,7 @@ pg_id=$(docker compose ps -q postgres)
 image=$(docker inspect -f '{{.Config.Image}}' "$pg_id")
 network=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' "$pg_id")
 docker run -d --name "$TARGET" --network "$network" -e POSTGRES_USER="$POSTGRES_USER" \
-  -e POSTGRES_PASSWORD="$POSTGRES_PASSWORD" -e POSTGRES_DB="$POSTGRES_DB" "$image" >/dev/null
+  -e POSTGRES_PASSWORD -e POSTGRES_DB="$POSTGRES_DB" "$image" >/dev/null   # the password by name (set -a above)
 # -h 127.0.0.1: the entrypoint's temporary init server only listens on the socket (see docker-compose.yml).
 deadline=$((SECONDS + WAIT_TIMEOUT))
 until docker exec "$TARGET" pg_isready -q -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"; do
@@ -135,7 +135,7 @@ main_before=$(fingerprint main "$POSTGRES_DB")
 echo "== seed a scratch source: migrated ops tables, plus the throwaway hypertable"
 one main "$POSTGRES_DB" "CREATE DATABASE \"$SRC\"" >/dev/null
 docker compose run --rm -T \
-  -e DATABASE_URL="postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${SRC}" \
+  -e DATABASE_URL="postgresql+asyncpg://${POSTGRES_USER}@postgres:5432/${SRC}" \
   migrate >/dev/null 2>&1 || fail "alembic upgrade head failed on the source database"
 
 # Fixed timestamps, so runs are comparable. The policies are set so that neither changes any data if
@@ -218,7 +218,9 @@ one target "$DB" "DELETE FROM ingestion_runs WHERE id = $ops_id" >/dev/null
 echo "ok (green): inserts, new chunks, keys, chunk exclusion, aggregate refresh, retention job, identities"
 
 echo "== the app serves from it (§15 item 7b)"
-target_url="postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${TARGET}:5432/${POSTGRES_DB}"
+# No password in the URL (spec 2026-12-17 item 3): migrate and api take PGPASSWORD from compose, the same value
+# the target was started with.
+target_url="postgresql+asyncpg://${POSTGRES_USER}@${TARGET}:5432/${POSTGRES_DB}"
 migrate_out=$(docker compose run --rm -T -e DATABASE_URL="$target_url" migrate 2>&1) \
   || { echo "$migrate_out" >&2; fail "alembic upgrade head failed against the restored database"; }
 if printf '%s' "$migrate_out" | grep -q 'Running upgrade'; then fail "alembic upgrade head was not a no-op: $migrate_out"; fi

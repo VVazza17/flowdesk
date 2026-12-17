@@ -35,7 +35,8 @@ from app.ingest.bars import (
     SymbolFailure,
 )
 from app.ingest.errors import SchemaMismatch
-from app.models.prices import BarDaily, BarGap, BarIntraday, Distribution, Split
+from app.models.ops import TaskRun
+from app.models.prices import BarDaily, BarGap, BarHold, BarIntraday, Distribution, Split
 from app.models.reference import ProviderMapping, Symbol, TradingSession
 
 PROVIDER = "yfinance"
@@ -429,3 +430,49 @@ async def record_gap(
             .returning(BarGap.id)
         )
         return len(done.all())
+
+
+async def record_holds(
+    engine: AsyncEngine, task_run_id: int, held: Mapping[str, int], held_bars: Mapping[str, int]
+) -> set[str]:
+    """The repeated-holds rule (Kyle's spec 2026-12-17, item 1). Records that this poll's task run
+    held `held` (provider symbol -> symbol id; `held_bars` the settled bars each lost), then returns
+    the provider symbols the PREVIOUS run of the same task also held: the previous `task_runs` row
+    with this run's own `task_name`, whatever it held. A run that held nothing has no rows, so
+    hold -> ok -> hold is not consecutive.
+
+    CLAUDE.md rule 9: the lookup is keyed twice, by the previous run's id (another task's runs, the
+    other poll's, are never "the previous run") and by symbol (another symbol's hold in that run
+    never counts for this one). Committed on its own, so the record stays when the run then fails.
+    A retried batch records a hold once (the primary key)."""
+    if not held:
+        return set()
+    async with engine.begin() as conn:
+        await conn.execute(
+            pg_insert(BarHold)
+            .values(
+                [
+                    {"task_run_id": task_run_id, "symbol_id": sid, "held_bars": held_bars.get(p, 0)}
+                    for p, sid in sorted(held.items())
+                ]
+            )
+            .on_conflict_do_nothing()
+        )
+        own_name = select(TaskRun.task_name).where(TaskRun.id == task_run_id).scalar_subquery()
+        previous = (
+            await conn.execute(
+                select(TaskRun.id)
+                .where(TaskRun.task_name == own_name, TaskRun.id < task_run_id)
+                .order_by(TaskRun.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if previous is None:
+            return set()
+        before = set(
+            (
+                await conn.execute(select(BarHold.symbol_id).where(BarHold.task_run_id == previous))
+            ).scalars()
+        )
+    # The per-symbol key, in one place (a second copy in the query would hide a mutant of either).
+    return {p for p, sid in held.items() if sid in before}

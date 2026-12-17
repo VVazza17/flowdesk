@@ -1,5 +1,6 @@
 """Price tables (M2 slice 6, steps 2 and 5b; IDEA-046): bars_daily, bars_intraday, splits,
-distributions, bar_gaps. (bar_total_return was dropped by 0013.)
+distributions, bar_gaps; and bar_holds (0017, the repeated-holds rule). (bar_total_return was
+dropped by 0013.)
 
 Migrations 0010 and 0011 are the schema and carry the reasoning; this module mirrors them for
 queries and for `alembic check`. The comment literals are copied from the migrations, so
@@ -20,6 +21,7 @@ from sqlalchemy import (
     ForeignKey,
     Identity,
     Index,
+    Integer,
     Numeric,
     PrimaryKeyConstraint,
     Text,
@@ -137,6 +139,13 @@ GAPS = {
     "resolved_at": "TIME COLUMN. When the gap was filled; NULL while it is still missing. "
     "Set once, never cleared; the row is never deleted.",
 }
+HOLDS = {
+    "task_run_id": "The poll's task run (task_runs.id). The previous run of the same task is the "
+    "one the repeated-holds rule compares with.",
+    "symbol_id": "The symbol held (symbols.id).",
+    "held_bars": "Settled bars of the run's own interval not accepted because of the hold.",
+    "recorded_at": "TIME COLUMN. When FlowDesk recorded the hold. Set once.",
+}
 TABLE_COMMENTS = {
     "bars_daily": "Settled daily bars, as traded, insert-only: the first settled value, "
     "never overwritten. Stored only after the settle point (available_at).",
@@ -151,6 +160,9 @@ TABLE_COMMENTS = {
     ),
     "bar_gaps": "Unrecoverable gaps in the stored bars: ranges beyond the provider's "
     "look-back. Never deleted; a filled gap gets resolved_at.",
+    "bar_holds": "Symbols a bars poll held (no row for today in its daily frame), one row per task "
+    "run and symbol. Insert-only. Two runs of the same poll in a row holding a symbol fail the "
+    "second.",
 }
 
 
@@ -321,3 +333,25 @@ class BarGap(Base):
         comment=GAPS["ingestion_run_id"],
     )
     resolved_at: Mapped[datetime | None] = mapped_column(TZ, comment=GAPS["resolved_at"])
+
+
+class BarHold(Base):
+    """One symbol a bars poll held (migration 0017; the repeated-holds rule, spec 2026-12-17)."""
+
+    __tablename__ = "bar_holds"
+    __table_args__ = (
+        PrimaryKeyConstraint("task_run_id", "symbol_id"),
+        CheckConstraint("held_bars >= 0", name="held_bars_not_negative"),
+        {"comment": TABLE_COMMENTS["bar_holds"]},
+    )
+
+    task_run_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("task_runs.id"), comment=HOLDS["task_run_id"]
+    )
+    symbol_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("symbols.id"), comment=HOLDS["symbol_id"]
+    )
+    held_bars: Mapped[int] = mapped_column(Integer, comment=HOLDS["held_bars"])
+    recorded_at: Mapped[datetime] = mapped_column(
+        TZ, server_default=text("now()"), comment=HOLDS["recorded_at"]
+    )

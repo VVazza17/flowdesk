@@ -243,7 +243,10 @@ data age is slice 7's.
   and `held_symbols` in the poll's `bars_poll_done` log line; a `HELD ... Re-run after 09:35 ET` line from `python -m app.bars_backfill`.
   MEASURED 2026-11-20: the row was absent at 09:05 ET for 24 of 24 symbols, present at 09:35, which is why the polls run at 10:05. A
   held symbol is fetched again the next morning (the inclusive start), so holding loses nothing; a symbol held every day is visible only
-  in the log today, not on this endpoint (it does not make its feed `stale`, because the run succeeds).
+  in the log, not on this endpoint (it does not make its feed `stale`, because the run succeeds).
+  **A symbol held twice in a row IS a failure (2026-12-17, spec `docs/specs/2026-12-17-m2-close.md` item 1).** Each poll run records its
+  holds in `bar_holds`; when the previous run of the same poll task held the same symbol, the run fails as `empty_result:HeldTwiceSymbols`,
+  naming it, after the good symbols are written (D4). One hold alone stays the warning above. The other poll's runs and backfills never count.
 - **A late volume revision is not a failure.** The inclusive start re-fetches each symbol's last stored session every morning; a volume that
   changed after its settle point is counted and logged (`bars_poll_done`, `volume_revisions` per symbol), the stored value kept.
 - **A 15m gap beyond the 58-day look-back** (`intraday_floor`; 59 until 2026-11-20, F-6a) (a poll missed for two months) is recorded in `bar_gaps` and the poll continues from the limit;

@@ -357,7 +357,7 @@ echo "ok: a failed copy is not a failed backup"
 echo "== health: both steps, from the rows the scripts wrote (sizes, bucket bytes, budget, copied-through)"
 health() {
   dc run --rm --no-deps -T \
-    -e "DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${SCRATCH}" \
+    -e "DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}@postgres:5432/${SCRATCH}" \
     api python - 2> "$work/err.log" << 'PYEOF'
 import asyncio, json, os
 from datetime import UTC, datetime

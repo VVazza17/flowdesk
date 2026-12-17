@@ -1,0 +1,28 @@
+== backup flowdesk_20261217T041803Z.dump (cutoff 2026-12-17T04:18:03Z), old timescale/timescaledb:2.31.0-pg16, new timescale/timescaledb:2.31.2-pg16
+== F1: restore on the old image
+   server 16.15, timescaledb 2.31.0
+== F2: the same data directory on the new image, then the extension update (the in-place deploy)
+   server 16.16, timescaledb default 2.31.2
+   flowdesk: timescaledb 2.31.0 -> 2.31.2
+   postgres: timescaledb 2.31.0 -> 2.31.2
+   template1: timescaledb 2.31.0 -> 2.31.2
+   server 16.16, timescaledb 2.31.2
+== F3: a fresh new-image container; the extension created at the dump's version (2.31.0); restore; update
+   server 16.16, timescaledb default 2.31.2
+   flowdesk: timescaledb 2.31.0 -> 2.31.2
+   postgres: timescaledb 2.31.2 (current)
+   template1: timescaledb 2.31.2 (current)
+   server 16.16, timescaledb 2.31.2
+== fingerprints (11 lines each)
+   alembic 0016
+   hypertables bars_daily,bars_intraday
+   insert_only_triggers 30
+   symbols 24
+   provider_mappings 24
+   trading_sessions_to_cutoff 5946
+   macro_metrics 57151 a7b0caa27eee1973122729c4fb227973
+   bars_daily 12000 76d3deed2ce1810b08ccb5b9324c135d
+   bars_intraday 26832 1aed59be2dc51808822c3230e7fe423e
+   splits 5 1408d4dd18636b05a9d44fac70fd1370
+   distributions 119 09f624c8b948264dab16f56721a90a48
+OK: F1 = F2 = F3 (sha256 8c07fc7972c557db); old timescale/timescaledb:2.31.0-pg16, new timescale/timescaledb:2.31.2-pg16 (PostgreSQL 16.16)

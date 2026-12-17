@@ -52,14 +52,9 @@ check_no_second_base_image() {
   [ -z "$hits" ] || fail "second definition of the Python base image (use \$BASE_IMAGE from infra/base-image.sh): $hits"
 }
 
-# No database password as a command-line argument in the gate's own scripts (spec 2026-12-13 item 5, A7): it is passed
-# by name (-e PGPASSWORD). The smokes still build DSNs with it (not in this batch's scope; docs/BUILD-LOG.md 2026-12-13).
-check_no_password_argument() {
-  local hits
-  hits=$(grep -nE 'POSTGRES_PASSWORD\}?@|:\$\{?POSTGRES_PASSWORD' infra/ci-checks.sh infra/mutation-check.sh || true)
-  [ -z "$hits" ] || fail "a database password on a command line (pass it as -e PGPASSWORD):
-$hits"
-}
+# No database password inside a URL or a command-line argument, in every infra/ script and docker-compose.yml
+# (spec 2026-12-17 item 3, B3; it covered ci-checks.sh and mutation-check.sh only since 2026-12-13). The rules and
+# their negative tests: backend/tools/password_lint.py, backend/tests/test_password_lint.py. Run in check_lint below.
 
 # ci.yml's `report` job must wait for EVERY other job, or a scheduled failure in one it forgot would reach no one.
 check_report_needs_every_job() {
@@ -75,7 +70,6 @@ check_report_needs_every_job() {
 
 check_lint() {
   check_no_second_base_image
-  check_no_password_argument
   check_report_needs_every_job
   check_locks_match
   in_python -- '
@@ -84,6 +78,7 @@ check_lint() {
     ruff format --no-cache --check .
     mypy --cache-dir=/tmp/mypy
     python -m tools.banned_phrases
+    python -m tools.password_lint /repo
   '
 }
 
@@ -98,7 +93,7 @@ check_test() {
   network=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' "$id")
   # The password reaches the container by NAME only (-e PGPASSWORD), never as an argument: a docker run argument is
   # visible to every process on the host (ps, the Docker API). asyncpg reads PGPASSWORD when the DSN carries none
-  # (backup fix batch, 2026-12-13; lint's check_no_password_argument keeps it so).
+  # (backup fix batch, 2026-12-13; lint's tools.password_lint keeps it so).
   export PGPASSWORD="$POSTGRES_PASSWORD"
   in_python --network "$network" -e PGPASSWORD \
     -e "DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}@postgres:5432/${POSTGRES_DB}" -- '
