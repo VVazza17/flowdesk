@@ -5352,3 +5352,10 @@ with gpg verification) or a Timescale rebuild. Each is Kyle's call, so `fail-bui
 
 **The falsified count stays six.** No plan number was contradicted. "None in rclone" (2026-11-25) was a scan result
 that new CVEs have since overtaken, not a falsified assumption.
+
+**Results (2026-12-17):**
+- **Gate** (`commit-gated.sh`, `e306ba6`): lint passed (148 files; password lint 44 files, 0 hits); tests 1043 passed, 0 skipped.
+- **Mutations:** `m2-close-holds` 9/9 caught.
+- **Smokes, local, own projects:** smoke-m2-slice2 and smoke-backup-startup passed.
+- **CI** run 49977718911 on `e306ba6`: success on lint, test, migration-smoke, backup-restore, backup-offbox, arm64, security and
+  license (`report` skipped, as on every green push).
