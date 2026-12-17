@@ -5153,3 +5153,51 @@ audit and licence gates exit 0. The laptop's own lock change, if it still sits t
 
 **Still open after closing (unchanged):** the first real lifecycle hide (about 2027-01-01..03) is a measurement (entry of 2026-12-13);
 the Postgres 16.16 bump, approved for after the drill, comes next: a fresh verified backup, then the runbook.
+
+### 2026-12-16 (second) — M2 slice 2 CLOSED (Kyle). A defect in the copy alert's class, found while chasing a flaky smoke step: NOT FIXED, waiting for Kyle
+
+**M2 slice 2 is CLOSED, 2026-12-16 (Kyle's call).** Its three closing conditions were met: the restore drill (IDEA-029, closed
+earlier today), the tamper check that ignores lifecycle hides, and `CapExceeded` paging as itself (both built 2026-12-13, deployed
+today). Still open from the slice, unchanged: the first real lifecycle hide (about 2027-01-01..03) is a measurement; the backup image's
+scan stays report-only until the Postgres 16.16 bump.
+
+**The flaky step: `smoke-m2-slice2.sh`, "an alert class tells the monitor ONCE", failed once in CI** (run 49934849927, commit
+ff878b4, 2026-12-16: `FAIL: the signal should name CapExceeded`; passed on re-run and on 909db88). The two checks before it passed:
+the CapExceeded loop failed at least twice, and the stub saw exactly one `/cgi-bin/hb/cap/fail`. So the monitor WAS told, once. What
+was missing was a `copy_fail_signalled` line naming `CapExceeded`.
+
+**Cause (from the code, not reproduced): the class the loop signals is read from a row that need not be its own.**
+`backup-loop.sh` takes it with `SELECT error_class FROM task_runs WHERE task_name = 'ops.backup_copy' ORDER BY id DESC LIMIT 1`,
+the newest copy row in the database, with nothing tying it to the copy that just exited 76. `task_start` inserts a `running` row
+(no class) when a copy begins, and `task_finish` fills in the class when it ends. In this step four loops (`al`, `tr`, `ar`, `cap`) start
+together against ONE scratch database, so the cap loop can read another loop's row (`ApiRefused`, `CapabilityTooBroad`,
+`Unreachable`) or a row still running (NULL, which becomes `Alert`). It then signals once, with that class. The test was right to fail.
+
+**What it means in production (ASSUMED, by reading the code):** the page is not lost. The POST to `/fail` happens whatever the class is,
+and `alert_signalled` is set either way. **It can name the wrong class** if another `ops.backup_copy` row is written to the same database
+between this copy's insert and that SELECT. The desktop runs one scheduler, so that needs a second copy at the same time (a manual
+`run-copy.sh` during a scheduled run). It is the CLAUDE.md rule 9 hole, a keyed read without its key, which every test missed
+because the loop tests ran one loop per database until this step.
+
+**Not fixed, by instruction:** a cause in the alert code is stopped and reported, not fixed. The obvious fix is for `run-copy.sh` to hand
+its own class to the loop (or the loop reads `WHERE id = <the row this copy started>`), with a rule 9 test in which a second copy's row
+is newer. That changes alert code and needs Kyle's go-ahead. No retries or sleeps were added to the smoke, and the 20-run proof was not
+done: it would prove a test fix, and there is none to prove. The smoke cannot run on this PC anyway (`docker compose up -d --build` would
+recreate the running stack).
+
+### 2026-12-16 (third) — Base image: seven Debian packages patched on top for the scan's HIGH findings (runbook step 3b, not a re-pin)
+
+The `security` job had been red on every run since at least 2026-12-07 with fixable HIGH findings in the backend image: `libc6` and
+`libc-bin` (CVE-2026-136270, CVE-2026-84243; fixed in 2.41-12+deb13u6); `openssl`, `libssl3t64` and `openssl-provider-legacy`
+(CVE-2026-107493, -107494, -107496, -121482, -124709, -84786, -88823, -95691, -95692; fixed in 3.5.10-1~deb13u1); `passwd` and `login.defs`
+(CVE-2026-150246; fixed in 1:4.17.5-0+deb13u1).
+- **Step 2 (MEASURED 2026-12-16):** the newest published `python:3.12-slim` (index `sha256:5b5fe805d367...`) still carries every old
+  version; `apt-cache policy` shows each fix as the Candidate in `trixie-security`. So **3b, not 3a**: a newer digest would not help.
+  The pin is unchanged (`sha256:191083cd...`).
+- **Fix:** a patch block in `backend/Dockerfile`: `--only-upgrade` of those seven packages, one `dpkg --compare-versions ... ge` check per
+  package.
+- **Verified locally (step 4):** amd64 and arm64 (QEMU) build with `--no-cache`, and all seven are at the fixed versions on both.
+  Grype with CI's flags (`--only-fixed --fail-on high`) exits 0 on amd64.
+- **Not run locally:** `smoke-slice2.sh`. It does `docker compose up -d --build api`, which would replace the running API, a deploy.
+  CI runs it.
+- **Remove the block** at the first pin bump whose base ships all seven fixed versions (step 5).

@@ -11,6 +11,28 @@
 # zlib1g patch block of 2026-11-08 came out in this bump; Python 3.12.16, unchanged). First pin 2026-11-08.
 FROM python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
 
+# Base-image CVE patch (2026-12-16, runbook step 3b), applied on top because the published python:3.12-slim
+# lags Debian's security archive: on 2026-12-16 the newest published digest (sha256:5b5fe805...) still carried
+# every version below, so re-pinning would not help. Fixable HIGH findings, fixed versions from Grype:
+#   libc6, libc-bin 2.41-12+deb13u6 (CVE-2026-136270, CVE-2026-84243);
+#   openssl, libssl3t64, openssl-provider-legacy 3.5.10-1~deb13u1 (CVE-2026-107493, -107494, -107496, -121482,
+#     -124709, -84786, -88823, -95691, -95692);
+#   passwd, login.defs 1:4.17.5-0+deb13u1 (CVE-2026-150246).
+# --only-upgrade touches only these packages, never the whole image. Each dpkg check fails the build if its
+# fix did not land, and passes once the base ships it or anything newer. Remove this block at the next pin
+# bump whose base carries all of them (docs/RUNBOOK-IMAGE-CVE.md, step 5, has the removal check).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+        libc6 libc-bin openssl libssl3t64 openssl-provider-legacy passwd login.defs \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge "2.41-12+deb13u6" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc-bin)" ge "2.41-12+deb13u6" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' openssl)" ge "3.5.10-1~deb13u1" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libssl3t64)" ge "3.5.10-1~deb13u1" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' openssl-provider-legacy)" ge "3.5.10-1~deb13u1" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' passwd)" ge "1:4.17.5-0+deb13u1" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' login.defs)" ge "1:4.17.5-0+deb13u1" \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1

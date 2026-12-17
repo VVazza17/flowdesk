@@ -56,8 +56,8 @@ below).
   Re-run the drill on any always-on deployed instance (quarterly, and after a provider notice).
 - **Any new `degraded` condition on `/health/ready` also pages the owner** (ADR-0008 section 4). The sender
   pings only on exactly `ok`.
-- **Scheduled backups with an off-box copy to Backblaze B2 are built (M2 slice 2, rebuilt 2026-11-25); IDEA-029 CLOSED
-  2026-12-16** (desktop and laptop fingerprints identical; `docs/BUILD-LOG.md`). The stack runs on `DESKTOP-GHDCBPQ`, a desktop; the SFTP copy to "the desktop" was removed (no such
+- **Scheduled backups with an off-box copy to Backblaze B2 are built (M2 slice 2, rebuilt 2026-11-25); M2 slice 2 CLOSED
+  2026-12-16 (Kyle), IDEA-029 CLOSED 2026-12-16** (desktop and laptop fingerprints identical; `docs/BUILD-LOG.md`). The stack runs on `DESKTOP-GHDCBPQ`, a desktop; the SFTP copy to "the desktop" was removed (no such
   destination; git history keeps it; IDEA-039 obsolete). The `backup` service dumps nightly (03:00 ET, catch-up after
   sleep), encrypts with `age` (B2 holds ciphertext only), keeps 14 dailies + 8 weeklies locally, then uploads with
   **rclone** (pinned by version + SHA256 in `infra/backup/Dockerfile`; build args are `PIN_*`, never `RCLONE_*`, which
@@ -74,7 +74,8 @@ below).
   - the bucket against 95% of the free 10 GB (`OverBudget`; every version counted).
 
   Those, `AuthRefused`, `CapExceeded` (a refusal whose body names B2's spending cap) and `ApiRefused` (a 400 from
-  `b2_authorize_account`) exit 76 and POST the class to `BACKUP_PING_URL/fail` once per occurrence; three runs in a row that
+  `b2_authorize_account`) exit 76 and POST the class to `BACKUP_PING_URL/fail` once per occurrence (**defect, NOT FIXED: the class is read from the newest
+  copy row, not this copy's, so a concurrent copy can mislabel it; the page itself still goes out; `docs/BUILD-LOG.md` 2026-12-16 second**); three runs in a row that
   cannot write their `task_runs` row (exit 73, Postgres not answering) POST `BookkeepingFailed` once. **The scheduler runs only
   with `BACKUP_SCHEDULER_ENABLED=true` in that machine's `.env`** (the desktop's; never the laptop's). Built 2026-12-13
   (`docs/specs/2026-12-13-backup-fix-batch.md`, migration 0016), **deployed on the desktop 2026-12-16** (alembic 0016, scheduler started).
@@ -239,7 +240,7 @@ which the self-test and the stand-in are built from: **stand-ins answer in a cap
   `docs/HEALTH.md`). The frozen §16 still says the old thing until a correction release. M2 is in progress (slices 0 and 1 done 2026-11-08: the base-image pin, and the Celery worker and Beat with a
   health check keyed on a canary task's recent completions, so a wedged worker degrades `/health/ready` and
   pages; the worker half of IDEA-032 is therefore done, the provider half is slice 4's; slice 2, the
-  scheduled backups, is built but open until the desktop drill; slice 3, reference tables, is built (2026-11-10);
+  scheduled backups, is CLOSED (2026-12-16, after the desktop drill); slice 3, reference tables, is built (2026-11-10);
   slice 4, the provider framework and fake provider, is built (2026-11-11); the slice plan
   and the decisions behind it are in `docs/BUILD-LOG.md`). M2 builds yfinance, FRED and a fake provider only
   (IDEA-037); the slice 9 number is vacant.
